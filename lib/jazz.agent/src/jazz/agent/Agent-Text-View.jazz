@@ -81,6 +81,7 @@
   (slot dictation-range       initialize #f accessors generate)
   (slot dictation-running?    initialize #f accessors generate)
   (slot active-task           initialize #f accessors generate)
+  (slot attached-image        initialize #f accessors generate)
   
   
   (method override (auto-complete? self)
@@ -195,14 +196,15 @@
                       (lambda ()
                         (gemini-agent-query
                           question
-                        system: (get-effective-system-prompt self)
-                        effort: (or agent-effort 'low)
-                        response-id: response-id
-                        history: conversation-messages
-                        cancelled?: (lambda () (not query-running?))
-                        on-port: (lambda (port) (set! query-port port))
-                        on-id: (lambda (id) (set! response-id id))
-                        on-complete:
+                          image: attached-image
+                          system: (get-effective-system-prompt self)
+                          effort: (or agent-effort 'low)
+                          response-id: response-id
+                          history: conversation-messages
+                          cancelled?: (lambda () (not query-running?))
+                          on-port: (lambda (port) (set! query-port port))
+                          on-id: (lambda (id) (set! response-id id))
+                          on-complete:
                         (lambda (answer final-resp-id history)
                           (post-event
                             (lambda ()
@@ -293,6 +295,12 @@
             (thread-start! thread)))))))
   
   
+  (method public (attach-image self file)
+    (let ((tag (format "[image: {a}]" (parse file))))
+      (insert-string self tag)
+      (acquire-focus self)))
+
+
   (method public (new-conversation self)
     (when dictation-running?
       (stop-dictation self))
@@ -305,6 +313,7 @@
     (set! response-id #f)
     (set! agent-context #f)
     (set! active-task #f)
+    (set! attached-image #f)
     (update-combos self)
     (clear-all self)
     (show-banner self)
@@ -326,6 +335,7 @@
       (set! conversation-messages (or messages '()))
       (set! agent-context ctx)
       (set! active-task #f)
+      (set! attached-image #f)
       (update-combos self)
       (clear-all self)
       (when banner

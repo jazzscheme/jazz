@@ -38,7 +38,8 @@
 (module jazz.ai jazz
 
 
-(import (jazz.catalog)
+(import (base64)
+        (jazz.catalog)
         (jazz.io)
         (jazz.json))
 
@@ -187,6 +188,7 @@
 
 
 (definition public (gemini-generate prompt
+                                    (image: image #f)
                                     (model: model #f)
                                     (system: system #f)
                                     (temperature: temperature #f)
@@ -223,7 +225,9 @@
 
   (define (generate-input)
     (cond ((string? prompt)
-           (list (list->table (list (cons "type" "text") (cons "text" prompt)))))
+           (if image
+               (list (gemini-user-input prompt images: (if (list? image) image (list image))))
+             (list (list->table (list (cons "type" "text") (cons "text" prompt))))))
           ((list? prompt)
            prompt)
           (else
@@ -1400,12 +1404,78 @@
     (join-strings formatted "\n")))
 
 
-(definition public (gemini-user-input text)
-  (list->table
-    (list
-      (cons "type" "user_input")
-      (cons "content"
-            (list (list->table (list (cons "type" "text") (cons "text" text))))))))
+(definition public (gemini-file->image-part file)
+  (let* ((target (if (is? file File) file (new File (tokenise-filename (format "{a}" file)))))
+         (ext (or (get-extension target) "png"))
+         (mime (cond ((member? ext '("jpg" "jpeg") test: extension=?) "image/jpeg")
+                     ((extension=? ext "webp") "image/webp")
+                     ((extension=? ext "gif") "image/gif")
+                     (else "image/png")))
+         (u8vec (load-binary target))
+         (b64 (u8vector->base64-string u8vec)))
+    (list->table
+      (list (cons "type" "image")
+            (cons "mime_type" mime)
+            (cons "data" b64)))))
+
+
+(definition public (gemini-parse-prompt-interleaved text (images: images '()))
+  (let ((marker "[image:")
+        (marker-len 7)
+        (len (string-length text)))
+    (let loop ((pos 0)
+               (parts '()))
+      (let ((idx (string-search text marker start: pos)))
+        (if (not idx)
+            ;; Trailing text
+            (let* ((trailing (subseq text pos len))
+                   (acc (if (empty-string? trailing)
+                            parts
+                          (cons (list->table (list (cons "type" "text") (cons "text" trailing))) parts))))
+              ;; Put any extra standalone images passed directly via keyword first
+              (let ((extra-parts
+                      (map (lambda (img)
+                             (if (table? img) img (gemini-file->image-part img)))
+                           (if (list? images) images (list images)))))
+                (append extra-parts (reverse acc))))
+          ;; Found [image: ...
+          (let ((close-idx (string-search text "]" start: (+ idx marker-len))))
+            (if (not close-idx)
+                ;; Malformed/unclosed tag, treat rest as plain text
+                (let* ((rest (subseq text pos len))
+                       (acc (if (empty-string? rest)
+                                parts
+                              (cons (list->table (list (cons "type" "text") (cons "text" rest))) parts))))
+                  (reverse acc))
+              (let* ((prefix (subseq text pos idx))
+                     (filepath (trim-whitespace (subseq text (+ idx marker-len) close-idx)))
+                     (basename (filename-name filepath))
+                     (prefix-parts
+                       (if (empty-string? prefix)
+                           parts
+                         (cons (list->table (list (cons "type" "text") (cons "text" prefix))) parts)))
+                     (annotated-parts
+                       (with-exception-catcher
+                         (lambda (exc)
+                           (cons (list->table (list (cons "type" "text")
+                                                    (cons "text" (format "[Image missing: {a}]" filepath))))
+                                 prefix-parts))
+                         (lambda ()
+                           (let ((img-item (gemini-file->image-part filepath))
+                                 (desc-item (list->table (list (cons "type" "text")
+                                                               (cons "text" (format "[Attached image: {a}]" basename))))))
+                             (cons img-item (cons desc-item prefix-parts)))))))
+                (loop (+ close-idx 1) annotated-parts)))))))))
+
+
+(definition public (gemini-user-input text (images: images '()))
+  (let ((parts (gemini-parse-prompt-interleaved text images: images)))
+    (list->table
+      (list
+        (cons "type" "user_input")
+        (cons "content" (if (null? parts)
+                            (list (list->table (list (cons "type" "text") (cons "text" text))))
+                          parts))))))
 
 
 (definition public (gemini-model-output text)
@@ -1416,13 +1486,13 @@
             (list (list->table (list (cons "type" "text") (cons "text" text))))))))
 
 
-(definition public (gemini-messages->interaction-input messages prompt)
+(definition public (gemini-messages->interaction-input messages prompt (images: images '()))
   (let loop ((scan messages)
              (acc '()))
     (if (null? scan)
         (let ((final-item
                 (if (string? prompt)
-                    (gemini-user-input prompt)
+                    (gemini-user-input prompt images: images)
                   prompt)))
           (reverse (cons final-item acc)))
       (let* ((msg (car scan))
@@ -1437,6 +1507,7 @@
 
 
 (definition public (gemini-agent-query prompt
+                                       (image: image #f)
                                        (system: system default-agent-system-prompt)
                                        (response-id: response-id #f)
                                        (history: history '())
@@ -1550,9 +1621,14 @@
 
   (let loop ((turn 0)
              (current-prompt
-               (if (and (not response-id) (pair? history))
-                   (gemini-messages->interaction-input history prompt)
-                 prompt))
+               (cond (image
+                      (if (pair? history)
+                          (gemini-messages->interaction-input history prompt images: (if (list? image) image (list image)))
+                        (list (gemini-user-input prompt images: (if (list? image) image (list image))))))
+                     ((and (not response-id) (pair? history))
+                      (gemini-messages->interaction-input history prompt))
+                     (else
+                      prompt)))
              (current-resp-id response-id)
              (trace-history '()))
     (check-cancelled)

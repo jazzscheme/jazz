@@ -218,6 +218,29 @@
   (assert (equal? (table-ref (cadddr input) "type" #f) "user_input"))
   (display "  [PASS] gemini-messages->interaction-input structure\n"))
 
+;; Test 8c: gemini-user-input with image
+(let* ((sample-table (list->table (list (cons "type" "image")
+                                       (cons "mime_type" "image/png")
+                                       (cons "data" "aGVsbG8="))))
+       (input-with-img (gemini-user-input "Look at this picture" images: (list sample-table)))
+       (parts (table-ref input-with-img "content" '())))
+  (assert (= (length parts) 2))
+  (assert (equal? (table-ref (car parts) "type" #f) "image"))
+  (assert (equal? (table-ref (cadr parts) "type" #f) "text"))
+  (display "  [PASS] gemini-user-input with image\n"))
+
+;; Test 8d: gemini-parse-prompt-interleaved with embedded [image: ...] marker
+(let* ((prompt "Before: [image: nonexistent-test-screenshot.png] After: done")
+       (parsed (gemini-parse-prompt-interleaved prompt)))
+  (assert (= (length parsed) 3))
+  (assert (equal? (table-ref (car parsed) "type" #f) "text"))
+  (assert (equal? (table-ref (car parsed) "text" #f) "Before: "))
+  (assert (equal? (table-ref (cadr parsed) "type" #f) "text"))
+  (assert (equal? (table-ref (cadr parsed) "text" #f) "[Image missing: nonexistent-test-screenshot.png]"))
+  (assert (equal? (table-ref (caddr parsed) "type" #f) "text"))
+  (assert (equal? (table-ref (caddr parsed) "text" #f) " After: done"))
+  (display "  [PASS] gemini-parse-prompt-interleaved with missing and interleaved parts\n"))
+
 ;; Test 9: Live autonomous ReAct loop query
 (display "Testing live autonomous ReAct loop query with gemini-agent-query...\n")
 (force-output (current-output-port))
@@ -312,11 +335,11 @@
   (let ((r (car results)))
     (assert (eq? (car r) 'search_references))
     (assert (string? (caddr r))))
-  (display "  [PASS] gemini-run-actions with search_references\n"))
+   (display "  [PASS] gemini-run-actions with search_references\n"))
 
 ;; Test 10e: gsc tool action
 (let ((results (gemini-run-actions (list (list->table (list (cons "action" "gsc")
-                                                            (cons "args" "-e \"(pp (+ 40 2))\"")))))))
+                                                            (cons "args" "-e \"(display (+ 40 2)) (newline)\"")))))))
   (assert (= (length results) 1))
   (let ((r (car results)))
     (assert (eq? (car r) 'gsc))

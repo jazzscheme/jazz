@@ -141,6 +141,17 @@
   (assert failed-id?))
 (display "  [PASS] gemini-blank-text? nested function_call and missing call id\n")
 
+;; Test 2g: Overload and quota error detection and formatting
+(assert (gemini-overloaded-error? 503 "UNAVAILABLE" "The model is overloaded. Please try again later."))
+(assert (gemini-overloaded-error? #f #f "gemini is experiencing a high peak of demand and cannot respond"))
+(assert (gemini-quota-error? 429 "RESOURCE_EXHAUSTED" "Resource has been exhausted (e.g. check quota)."))
+(assert (gemini-quota-error? #f #f "Quota exceeded or credits ran out"))
+(let ((overload-msg (gemini-format-error-message 503 "UNAVAILABLE" "The model is overloaded" "Gemini request failed"))
+      (quota-msg (gemini-format-error-message 429 "RESOURCE_EXHAUSTED" "Quota exceeded" "Gemini request failed")))
+  (assert (string-search overload-msg "high peak of demand"))
+  (assert (string-search quota-msg "quota or credits exhausted")))
+(display "  [PASS] gemini overload and quota error detection and formatting\n")
+
 ;; Test 4: gemini-read-file with line numbers and ranges
 (let* ((test-file "jazz/lib/jazz.ai/src/jazz/ai/test.jazz")
        (content (gemini-read-file test-file offset: 1 limit: 2))

@@ -196,7 +196,8 @@
                                     (response-id: response-id #f)
                                     (json?: json? #t)
                                     (tools: tools #f)
-                                    (on-port: on-port #f))
+                                    (on-port: on-port #f)
+                                    (on-status: on-status #f))
   (define (json-response-format)
     (list
       (list->table
@@ -259,7 +260,7 @@
   (let ((headers '("Content-Type: application/json"))
         (payload (generate-payload)))
     (let ((data (json->string payload)))
-      (call-gemini gemini-api-key model headers (list "--data" data) interactions-url on-port: on-port))))
+      (call-gemini gemini-api-key model headers (list "--data" data) interactions-url on-port: on-port on-status: on-status))))
 
 
 (definition (gemini-as-list x)
@@ -309,12 +310,82 @@
              (table-ref (car content) "text" #f)))))
 
 
+;;;
+;;;; Error Handling & Retries
+;;;
+
+
+(definition (gemini-extract-error-info obj)
+  (cond ((table? obj)
+         (let ((err (or (table-ref obj "error" #f) obj)))
+           (if (table? err)
+               (values (or (table-ref err "code" #f) (table-ref obj "code" #f))
+                       (or (table-ref err "status" #f) (table-ref obj "status" #f))
+                       (or (table-ref err "message" #f) (table-ref obj "message" #f)))
+             (values #f #f #f))))
+        ((string? obj)
+         (let ((candidate (or (gemini-find-outer-braces obj) obj)))
+           (let ((tbl (with-exception-catcher (lambda (exc) #f)
+                        (lambda () (string->json candidate)))))
+             (if (table? tbl)
+                 (gemini-extract-error-info tbl)
+               (values #f #f obj)))))
+        (else
+         (values #f #f #f))))
+
+
+(definition public (gemini-overloaded-error? code status msg)
+  (let ((msg-lower (if (string? msg) (downcase msg) ""))
+        (status-str (if status (->string status) ""))
+        (code-num (cond ((number? code) code)
+                        ((string? code) (string->number code))
+                        (else #f))))
+    (or (equal? code-num 503)
+        (equal? status-str "UNAVAILABLE")
+        (string-search msg-lower "overloaded")
+        (string-search msg-lower "high peak")
+        (string-search msg-lower "peak of demand")
+        (string-search msg-lower "high demand")
+        (string-search msg-lower "temporarily unavailable"))))
+
+
+(definition public (gemini-quota-error? code status msg)
+  (let ((msg-lower (if (string? msg) (downcase msg) ""))
+        (status-str (if status (->string status) ""))
+        (code-num (cond ((number? code) code)
+                        ((string? code) (string->number code))
+                        (else #f))))
+    (or (equal? code-num 429)
+        (equal? status-str "RESOURCE_EXHAUSTED")
+        (string-search msg-lower "quota")
+        (string-search msg-lower "resource has been exhausted")
+        (string-search msg-lower "exceeded your current quota")
+        (string-search msg-lower "credits")
+        (string-search msg-lower "billing"))))
+
+
+(definition public (gemini-format-error-message code status msg default-prefix)
+  (cond ((gemini-quota-error? code status msg)
+         (format "Gemini quota or credits exhausted: {a} Please verify your Google AI Studio / Gemini API billing or quota limits."
+                 (if (and (string? msg) (not (equal? msg "")))
+                     (format "\"{a}\". " (trim-whitespace msg))
+                   "")))
+        ((gemini-overloaded-error? code status msg)
+         (format "Gemini is experiencing a high peak of demand and is temporarily unavailable: {a}Please try again in a few moments."
+                 (if (and (string? msg) (not (equal? msg "")))
+                     (format "\"{a}\". " (trim-whitespace msg))
+                   "")))
+        ((and (string? msg) (not (equal? msg "")))
+         (format "{a}: {a}" default-prefix (trim-whitespace msg)))
+        (else
+         (format "{a} (status {a}, code {a})" default-prefix (or status "?") (or code "?")))))
+
+
 (definition public (gemini-text reply)
   (let ((err (table-ref reply "error" #f)))
     (if err
-        (error "Gemini error {a}: {a}"
-               (table-ref err "code" "?")
-               (table-ref err "message" "unknown"))
+        (receive (code status msg) (gemini-extract-error-info reply)
+          (error (gemini-format-error-message code status msg "Gemini error")))
       (or (let ((out (table-ref reply "output_text" #f)))
             (and (string? out) (not (equal? out "")) out))
           (let loop ((scan (gemini-reply-steps reply))
@@ -1529,7 +1600,8 @@
                      effort: effort
                      json?: #f
                      tools: (if use-tools? (gemini-agent-tools) #f)
-                     on-port: on-port))
+                     on-port: on-port
+                     on-status: on-status))
 
   (define (check-cancelled)
     (when (and cancelled? (cancelled?))
@@ -1676,7 +1748,12 @@
           (when (and on-id new-id)
             (on-id new-id))
           (when (or (equal? status "failed") (equal? status "cancelled"))
-            (error "Gemini interaction {a} ({a})" status (gemini-reply-summary reply)))
+            (receive (code err-status msg) (gemini-extract-error-info reply)
+              (error (gemini-format-error-message
+                       code
+                       (or err-status status)
+                       msg
+                       (format "Gemini interaction {a} ({a})" status (gemini-reply-summary reply))))))
           (when (and thought on-thought)
             (on-thought thought))
           (cond ((pair? calls)
@@ -1695,51 +1772,90 @@
 ;;;
 
 
-(definition (call-gemini api-key model headers data url (on-port: on-port #f))
-  (let ((temp-file #f)
-        (curl-port #f))
-    (dynamic-wind
-      (lambda ()
-        (when (and (pair? data) (string=? (car data) "--data"))
-          (set! temp-file (string-append "/tmp/gemini_payload_" (number->string (random-integer 1000000000)) ".json"))
-          (call-with-output-file (list path: temp-file char-encoding: 'UTF)
-            (lambda (p)
-              (display (cadr data) p)))
-          (set! data (list "--data-binary" (string-append "@" temp-file)))))
-      (lambda ()
-        (let ((port (open-process
-                      (list
-                        path: "curl"
-                        char-encoding: 'UTF
-                        arguments: `("--silent"
-                                     "--fail-with-body"
-                                     "--request" "POST"
-                                     "--header" ,(string-append "X-goog-api-key: " api-key)
-                                     ,@(flatten-lists (map (lambda (header) (list "--header" header)) headers))
-                                     ,@data
-                                     ,url)))))
-          (set! curl-port port)
-          (when on-port
-            (on-port port))
-          (let ((text (read-line port #f)))
-            (let ((status (process-status port)))
-              (close-port port)
-              (set! curl-port #f)
-              (when on-port
-                (on-port #f))
-              (unless (= status 0)
-                (error "Gemini request failed with status {a}: {a}" status (or text "")))
-              (if (string? text)
-                  (string->json text)
-                (error "Gemini returned empty response"))))))
-      (lambda ()
-        (when curl-port
-          (close-port curl-port)
-          (set! curl-port #f))
-        (when on-port
-          (on-port #f))
-        (when (and temp-file (file-exists? temp-file))
-          (delete-file temp-file))))))
+(definition (call-gemini api-key model headers data url (on-port: on-port #f) (on-status: on-status #f) (retries: retries 3))
+  (let loop-try ((attempt 0))
+    (let ((temp-file #f)
+          (curl-port #f))
+      (receive (result retry-delay error-to-raise)
+               (dynamic-wind
+                 (lambda ()
+                   (when (and (pair? data) (string=? (car data) "--data"))
+                     (set! temp-file (string-append "/tmp/gemini_payload_" (number->string (random-integer 1000000000)) ".json"))
+                     (call-with-output-file (list path: temp-file char-encoding: 'UTF)
+                       (lambda (p)
+                         (display (cadr data) p)))
+                     (set! data (list "--data-binary" (string-append "@" temp-file)))))
+                 (lambda ()
+                   (let ((port (open-process
+                                 (list
+                                   path: "curl"
+                                   char-encoding: 'UTF
+                                   arguments: `("--silent"
+                                                "--fail-with-body"
+                                                "--request" "POST"
+                                                "--header" ,(string-append "X-goog-api-key: " api-key)
+                                                ,@(flatten-lists (map (lambda (header) (list "--header" header)) headers))
+                                                ,@data
+                                                ,url)))))
+                     (set! curl-port port)
+                     (when on-port
+                       (on-port port))
+                     (let ((text (read-line port #f)))
+                       (let ((status (process-status port)))
+                         (close-port port)
+                         (set! curl-port #f)
+                         (when on-port
+                           (on-port #f))
+                         (cond ((/= status 0)
+                                (receive (code err-status msg) (gemini-extract-error-info (or text ""))
+                                  (if (and (< attempt retries)
+                                           (gemini-overloaded-error? code err-status msg))
+                                      (values #f (* 2 (expt 2 attempt)) #f)
+                                    (values #f #f
+                                            (gemini-format-error-message
+                                              code
+                                              (or err-status status)
+                                              msg
+                                              "Gemini request failed")))))
+                               ((not (string? text))
+                                (values #f #f "Gemini returned empty response"))
+                               (else
+                                (let ((parsed (with-exception-catcher
+                                                (lambda (exc) #f)
+                                                (lambda () (string->json text)))))
+                                  (if (not parsed)
+                                      (values #f #f "Gemini returned invalid JSON")
+                                    (let ((err (table-ref parsed "error" #f)))
+                                      (if err
+                                          (receive (code err-status msg) (gemini-extract-error-info parsed)
+                                            (if (and (< attempt retries)
+                                                     (gemini-overloaded-error? code err-status msg))
+                                                (values #f (* 2 (expt 2 attempt)) #f)
+                                              (values #f #f
+                                                      (gemini-format-error-message
+                                                        code
+                                                        err-status
+                                                        msg
+                                                        "Gemini error"))))
+                                        (values parsed #f #f)))))))))))
+                 (lambda ()
+                   (when curl-port
+                     (close-port curl-port)
+                     (set! curl-port #f))
+                   (when on-port
+                     (on-port #f))
+                   (when (and temp-file (file-exists? temp-file))
+                     (delete-file temp-file))))
+        (cond (result
+               result)
+              (retry-delay
+               (when on-status
+                 (on-status (format "Gemini is experiencing high demand (retry {a}/{a}); retrying in {a}s..."
+                                    (+ attempt 1) retries retry-delay)))
+               (sleep retry-delay)
+               (loop-try (+ attempt 1)))
+              (else
+               (error error-to-raise)))))))
 
 
 )

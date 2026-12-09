@@ -272,7 +272,37 @@
            "Continue previous work."))))
 
 
-(definition public (save-conversation id title response-id messages (file #f) (context: context #f))
+(definition public (parse-done-command input)
+  (let* ((trimmed (trim-whitespace input))
+         (prefix-len
+           (cond ((or (equal? trimmed "/done")
+                      (equal? trimmed "/new"))
+                  (string-length trimmed))
+                 ((or (starts-with? trimmed "/done ")
+                      (starts-with? trimmed "/done\t")
+                      (starts-with? trimmed "/done:")
+                      (starts-with? trimmed "/done,"))
+                  5)
+                 ((or (starts-with? trimmed "/new ")
+                      (starts-with? trimmed "/new\t")
+                      (starts-with? trimmed "/new:")
+                      (starts-with? trimmed "/new,"))
+                  4)
+                 (else #f))))
+    (and prefix-len
+         (let ((rest (trim-whitespace (subseq trimmed prefix-len (string-length trimmed)))))
+           (if (and (> (string-length rest) 0) (eqv? (string-ref rest 0) #\:))
+               (trim-whitespace (subseq rest 1 (string-length rest)))
+             rest)))))
+
+
+(definition public (format-task-status steps)
+  (if (> steps 0)
+      (format "Task ({a} {a})" steps (if (= steps 1) "step" "steps"))
+    ""))
+
+
+(definition public (save-conversation id title response-id messages (file #f) (context #f) (task-steps #f))
   (let* ((file (or file
                    (let ((dir (find-chats-directory)))
                      (new-file dir (string-append id ".chat")))))
@@ -281,6 +311,7 @@
                   title: ,title
                   response-id: ,response-id
                   context: ,context
+                  task-steps: ,(or task-steps 0)
                   messages: ,messages)))
     (create-directories file)
     (call-with-output-file (parse file)
@@ -302,6 +333,7 @@
             (plist-ref plist response-id:)
             (plist-ref plist messages:)
             (plist-ref plist context:)
+            (or (plist-ref plist task-steps:) 0)
             file))
       (error "Invalid conversation file format: {a}" file))))
 

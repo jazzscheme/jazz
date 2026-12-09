@@ -82,10 +82,15 @@
   (slot dictation-running?    initialize #f accessors generate)
   (slot active-task           initialize #f accessors generate)
   (slot attached-image        initialize #f accessors generate)
+  (slot task-steps            initialize 0 accessors generate)
   
   
   (method override (auto-complete? self)
     #f)
+  
+  
+  (method override (selection-change self)
+    )
   
 
   (method override (install self rest)
@@ -175,32 +180,46 @@
         (unless (empty-string? raw-input)
           (stylize-range model range (locate-style self 'Input))
           (reset inserted)
-          (let* ((cont-info (parse-continue-command raw-input))
-                 (question (if cont-info
-                               (format-continue-prompt cont-info task: active-task)
-                             (begin
-                               (set! active-task raw-input)
-                               raw-input))))
-            (unless cont-info
-              (set! response-id #f))
-            (unless conversation-id
-              (set! conversation-id (generate-conversation-id)))
-            (when (or (not conversation-title)
-                      (equal? conversation-title "New Chat"))
-              (set! conversation-title (conversation-title-from-prompt question))
-              (update-console-title self))
-            (set! query-running? #t)
-            (update-stop-tool self #t)
-            (let ((thread
-                    (new-thread
-                      (lambda ()
-                        (gemini-agent-query
-                          question
-                          image: attached-image
-                          system: (get-effective-system-prompt self)
-                          effort: (or agent-effort 'low)
-                          response-id: response-id
-                          history: conversation-messages
+          (let* ((done-info (parse-done-command raw-input))
+                 (done? (and done-info #t)))
+            (when done?
+              (end-task self)
+              (save-conversation-to-disk self)
+              (agent-trace self "[Task completed]\n\n"))
+            (if (and done? (empty-string? done-info))
+                (agent-restore-prompt self)
+              (let* ((cont-info (and (not done?) (parse-continue-command raw-input)))
+                     (in-task? (> task-steps 0))
+                     (question (cond (done?
+                                      (set! active-task done-info)
+                                      done-info)
+                                     (cont-info
+                                      (format-continue-prompt cont-info task: active-task))
+                                     (in-task?
+                                      (format-continue-prompt raw-input task: active-task))
+                                     (else
+                                      (set! active-task raw-input)
+                                      raw-input))))
+                (unless (or cont-info in-task?)
+                  (set! response-id #f))
+              (unless conversation-id
+                (set! conversation-id (generate-conversation-id)))
+              (when (or (not conversation-title)
+                        (equal? conversation-title "New Chat"))
+                (set! conversation-title (conversation-title-from-prompt question))
+                (update-console-title self))
+              (set! query-running? #t)
+              (update-stop-tool self #t)
+              (let ((thread
+                      (new-thread
+                        (lambda ()
+                          (gemini-agent-query
+                            question
+                            image: attached-image
+                            system: (get-effective-system-prompt self)
+                            effort: (or agent-effort 'low)
+                            response-id: response-id
+                            history: conversation-messages
                           cancelled?: (lambda () (not query-running?))
                           on-port: (lambda (port) (set! query-port port))
                           on-id: (lambda (id) (set! response-id id))
@@ -286,13 +305,15 @@
                                                (format "gsc {a}" (table-ref action-table "args" "")))))
                                           (else
                                            (format "{a}" (or action "?"))))))
-                              (post-event
-                                (lambda ()
-                                  (when query-running?
-                                    (agent-trace self (format "Action: {a}\n" desc))))))))))
+                               (post-event
+                                 (lambda ()
+                                   (when query-running?
+                                     (set! task-steps (+ task-steps 1))
+                                     (update-task-status self)
+                                     (agent-trace self (format "Action: {a}\n" desc))))))))))
                     'agent-query)))
             (set! query-thread thread)
-            (thread-start! thread)))))))
+            (thread-start! thread)))))))))
   
   
   (method public (attach-image self file)
@@ -314,6 +335,8 @@
     (set! agent-context #f)
     (set! active-task #f)
     (set! attached-image #f)
+    (set! task-steps 0)
+    (update-task-status self)
     (update-combos self)
     (clear-all self)
     (show-banner self)
@@ -327,7 +350,7 @@
       (stop-dictation self))
     (when query-running?
       (stop-query self))
-    (bind (id title resp-id messages ctx f) (load-conversation file)
+    (bind (id title resp-id messages ctx steps f) (load-conversation file)
       (set! conversation-id id)
       (set! conversation-title title)
       (set! conversation-file f)
@@ -336,6 +359,8 @@
       (set! agent-context ctx)
       (set! active-task #f)
       (set! attached-image #f)
+      (set! task-steps (or steps 0))
+      (update-task-status self)
       (update-combos self)
       (clear-all self)
       (when banner
@@ -386,7 +411,8 @@
                                      response-id
                                      conversation-messages
                                      conversation-file
-                                     context: agent-context)))
+                                     agent-context
+                                     task-steps)))
         (set! conversation-file file)
         (update-console-title self)
         file)))
@@ -543,6 +569,18 @@
 
   (method (on-stop-query self evt)
     (stop-query self))
+
+
+  (method package (update-task-status self)
+    (let ((console (get-console self)))
+      (when console
+        (update-task-status console (format-task-status task-steps)))))
+
+
+  (method package (end-task self)
+    (set! task-steps 0)
+    (set! response-id #f)
+    (update-task-status self))
 
 
   (method package (update-stop-tool self active?)

@@ -69,15 +69,16 @@
        (response-id "resp_123456789")
        (messages '((user "Hello agent!")
                    (agent "Hello human, ready to code.")))
-       (saved-file (save-conversation id title response-id messages)))
+       (saved-file (save-conversation id title response-id messages #f #f 5)))
   (assert (exists? saved-file))
   (let ((loaded (load-conversation saved-file)))
-    (bind (loaded-id loaded-title loaded-resp-id loaded-messages f) loaded
+    (bind (loaded-id loaded-title loaded-resp-id loaded-messages loaded-ctx loaded-steps f) loaded
       (assert (equal? loaded-id id))
       (assert (equal? loaded-title title))
       (assert (equal? loaded-resp-id response-id))
       (assert (equal? loaded-messages messages))
-      (display "  [PASS] save-conversation and load-conversation roundtrip\n")))
+      (assert (= loaded-steps 5))
+      (display "  [PASS] save-conversation and load-conversation roundtrip with task-steps\n")))
   ;; Test 4: list-saved-conversations
   (let ((chats (list-saved-conversations)))
     (assert (pair? chats))
@@ -118,6 +119,19 @@
 (assert (equal? (format-continue-prompt "" task: "do 5 list_directory") "Continue the task: \"do 5 list_directory\"."))
 (assert (equal? (format-continue-prompt "in ide" task: "do 5 list_directory") "Continue the task: \"do 5 list_directory\". Additional info: in ide"))
 (display "  [PASS] parse-continue-command and format-continue-prompt\n")
+
+;; Test 7: parse-done-command and format-task-status
+(assert (equal? (parse-done-command "/done") ""))
+(assert (equal? (parse-done-command "/new") ""))
+(assert (equal? (parse-done-command "  /done  ") ""))
+(assert (equal? (parse-done-command "/done with work") "with work"))
+(assert (equal? (parse-done-command "/done: now do tests") "now do tests"))
+(assert (equal? (parse-done-command "/new start next phase") "start next phase"))
+(assert (not (parse-done-command "hello")))
+(assert (equal? (format-task-status 0) ""))
+(assert (equal? (format-task-status 1) "Task (1 step)"))
+(assert (equal? (format-task-status 12) "Task (12 steps)"))
+(display "  [PASS] parse-done-command and format-task-status\n")
 
 (display "All jazz.agent tests passed successfully!\n")
 (force-output (current-output-port))

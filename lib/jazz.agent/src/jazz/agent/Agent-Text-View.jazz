@@ -182,145 +182,212 @@
           (stylize-range model range (locate-style self 'Input))
           (reset inserted)
           (let* ((done-info (parse-done-command raw-input))
-                 (done? (and done-info #t)))
-            (when done?
-              (end-task self)
-              (save-conversation-to-disk self)
-              (agent-trace self "[Task completed]\n\n"))
-            (if (and done? (empty-string? done-info))
-                (agent-restore-prompt self)
-              (let* ((cont-info (and (not done?) (parse-continue-command raw-input)))
-                     (in-task? (> task-steps 0))
-                     (question (cond (done?
-                                      (set! active-task done-info)
-                                      done-info)
-                                     (cont-info
-                                      (format-continue-prompt cont-info task: active-task))
-                                     (in-task?
-                                      (format-continue-prompt raw-input task: active-task))
-                                     (else
-                                      (set! active-task raw-input)
-                                      raw-input))))
-                (unless (or cont-info in-task?)
-                  (set! response-id #f))
-              (unless conversation-id
-                (set! conversation-id (generate-conversation-id)))
-              (when (or (not conversation-title)
-                        (equal? conversation-title "New Chat"))
-                (set! conversation-title (conversation-title-from-prompt question))
-                (update-console-title self))
-              (set! query-running? #t)
-              (update-stop-tool self #t)
-              (let ((thread
-                      (new-thread
-                        (lambda ()
-                          (gemini-agent-query
-                            question
-                            image: attached-image
-                            system: (get-effective-system-prompt self)
-                            effort: (or agent-effort 'low)
-                            response-id: response-id
-                            history: conversation-messages
-                          cancelled?: (lambda () (not query-running?))
-                          on-port: (lambda (port) (set! query-port port))
-                          on-id: (lambda (id) (set! response-id id))
-                          on-complete:
-                        (lambda (answer final-resp-id history)
-                          (post-event
-                            (lambda ()
-                              (when query-running?
-                                (set! query-running? #f)
-                                (set! query-thread #f)
-                                (set! query-port #f)
-                                (update-stop-tool self #f)
-                                (set! response-id final-resp-id)
-                                (set! conversation-messages
-                                  (append conversation-messages
-                                          (list (list 'user question)
-                                                (list 'agent (trim-trailing-whitespace answer)))))
-                                (save-conversation-to-disk self)
-                                (insert-styled self answer 'Output)
-                                (insert-newline self)
-                                (insert-newline self)
-                                (agent-restore-prompt self)
-                                (play-sound "Pop")))))
-                        on-status:
-                        (lambda (status)
-                          @w
-                          (post-event
-                            (lambda ()
-                              (when query-running?
-                                (agent-trace self (format "{a}\n" status))))))
-                        on-thought:
-                        (lambda (thought)
-                          (post-event
-                            (lambda ()
-                              (when query-running?
-                                (agent-trace self (format "Thinking: {a}\n" thought))))))
-                        on-action:
-                        (lambda (action-table)
-                          (let ((action (table-ref action-table "action" #f))
-                                (simplify (lambda (p) (simplify-action-path p agent-context))))
-                            (let ((desc
-                                    (cond ((equal? action "grep")
-                                           (let ((dir (table-ref action-table "dir" #f)))
-                                             (if (and dir (not (equal? dir "")) (not (equal? dir ".")))
-                                                 (format "grep \"{a}\" in {a}" (table-ref action-table "pattern" "") (simplify dir))
-                                               (format "grep \"{a}\"" (table-ref action-table "pattern" "")))))
-                                          ((equal? action "locate")
-                                           (let ((dir (table-ref action-table "dir" #f)))
-                                             (if (and dir (not (equal? dir "")) (not (equal? dir ".")))
-                                                 (format "locate {a} in {a}" (table-ref action-table "pattern" "") (simplify dir))
-                                               (format "locate {a}" (table-ref action-table "pattern" "")))))
-                                          ((equal? action "list_directory")
-                                           (format "list_directory {a}" (simplify (table-ref action-table "path" ""))))
-                                          ((equal? action "read")
-                                           (let ((path (simplify (table-ref action-table "path" "")))
-                                                 (offset (table-ref action-table "offset" #f))
-                                                 (limit (table-ref action-table "limit" #f)))
-                                             (cond ((and offset limit)
-                                                    (format "read {a} (lines {a}-{a})" path offset (+ offset limit -1)))
-                                                   (offset
-                                                    (format "read {a} (lines {a}-...)" path offset))
-                                                   (else
-                                                    (format "read {a}" path)))))
-                                          ((equal? action "replace")
-                                           (format "replace in {a}" (simplify (table-ref action-table "path" ""))))
-                                          ((equal? action "write")
-                                           (format "write {a}" (simplify (table-ref action-table "path" ""))))
-                                          ((equal? action "run_test")
-                                           (let ((target (table-ref action-table "target" #f)))
-                                             (if (or (not target) (equal? target "") (equal? target "?"))
-                                                 "run_test missing target"
-                                               (format "run_test {a}" target))))
-                                          ((equal? action "git")
-                                           (format "git {a} in {a}" (table-ref action-table "args" "") (simplify (table-ref action-table "dir" ""))))
-                                           ((equal? action "search_definitions")
-                                            (format "search_definitions \"{a}\"" (table-ref action-table "pattern" "")))
-                                           ((equal? action "search_references")
-                                            (format "search_references \"{a}\"" (table-ref action-table "pattern" "")))
-                                           ((equal? action "gsc")
-                                           (let ((dir (table-ref action-table "dir" #f)))
-                                             (if (and dir (not (equal? dir "")) (not (equal? dir ".")))
-                                                 (format "gsc {a} in {a}" (table-ref action-table "args" "") (simplify dir))
-                                               (format "gsc {a}" (table-ref action-table "args" "")))))
+                 (done? (and done-info #t))
+                 (compact-info (and (not done?) (parse-compact-command raw-input)))
+                 (compact? (and compact-info #t)))
+            (cond (done?
+                   (end-task self)
+                   (save-conversation-to-disk self)
+                   (agent-trace self "[Task completed]\n\n")
+                   (if (empty-string? done-info)
+                       (agent-restore-prompt self)
+                     (set! active-task done-info)
+                     (run-query self done-info)))
+                  (compact?
+                   (if (and (not response-id) (null? conversation-messages))
+                       (begin
+                         (agent-trace self "[No active conversation context to compact]\n\n")
+                         (agent-restore-prompt self))
+                     (let ((prior-tokens token-count)
+                           (prompt (format-compact-prompt compact-info task: active-task)))
+                       (set! query-running? #t)
+                       (update-stop-tool self #t)
+                       (let ((thread
+                               (new-thread
+                                 (lambda ()
+                                   (with-exception-catcher
+                                     (lambda (exc)
+                                       (post-event
+                                         (lambda ()
+                                           (agent-fail self exc))))
+                                      (lambda ()
+                                        (receive (summary-text new-resp-id total-tokens summary-tokens)
+                                                 (gemini-agent-compact
+                                                   prompt
+                                                   system: (get-effective-system-prompt self)
+                                                   effort: (or agent-effort 'low)
+                                                   response-id: response-id
+                                                   history: conversation-messages
+                                                   cancelled?: (lambda () (not query-running?))
+                                                   on-port: (lambda (port) (set! query-port port))
+                                                   on-status:
+                                                   (lambda (status)
+                                                     (post-event
+                                                       (lambda ()
+                                                         (when query-running?
+                                                           (agent-trace self (format "{a}\n" status)))))))
+                                          (post-event
+                                            (lambda ()
+                                              (when query-running?
+                                                (set! query-running? #f)
+                                                (set! query-thread #f)
+                                                (set! query-port #f)
+                                                (update-stop-tool self #f)
+                                                ;; Sever the server-side chain so future queries do not retain uncompacted history!
+                                                (set! response-id #f)
+                                                (set! token-count
+                                                  (or summary-tokens
+                                                      (quotient (string-length summary-text) 3)))
+                                                (update-task-status self)
+                                                (set! conversation-messages
+                                                  (list (list 'user (if (empty-string? compact-info)
+                                                                        "Context compacted summary"
+                                                                      (format "Context compacted summary ({a})" compact-info)))
+                                                        (list 'agent (trim-trailing-whitespace summary-text))))
+                                                (save-conversation-to-disk self)
+                                                (let ((card (format-compact-card summary-text prior-tokens token-count)))
+                                                  (insert-styled self card 'Output)
+                                                  (insert-newline self)
+                                                  (insert-newline self))
+                                                (agent-restore-prompt self)
+                                                (play-sound "Pop"))))))))
+                                 'agent-compact)))
+                         (set! query-thread thread)
+                         (thread-start! thread)))))
+                  (else
+                   (let* ((cont-info (parse-continue-command raw-input))
+                          (in-task? (> task-steps 0))
+                          (question (cond (cont-info
+                                           (format-continue-prompt cont-info task: active-task))
+                                          (in-task?
+                                           (format-continue-prompt raw-input task: active-task))
                                           (else
-                                           (format "{a}" (or action "?"))))))
-                                (post-event
-                                  (lambda ()
-                                    (when query-running?
-                                      (set! task-steps (+ task-steps 1))
-                                      (agent-trace self (format "Action: {a}\n" desc))))))))
-                        on-tokens:
-                        (lambda (tokens)
-                          (post-event
-                            (lambda ()
-                              (when query-running?
-                                (set! token-count tokens)
-                                (update-task-status self)))))))
-                    'agent-query)))
-            (set! query-thread thread)
-            (thread-start! thread)))))))))
+                                           (set! active-task raw-input)
+                                           raw-input))))
+                     (unless (or cont-info in-task?)
+                       (set! response-id #f))
+                     (run-query self question)))))))))
+
+
+  (method package (run-query self question)
+    (unless conversation-id
+      (set! conversation-id (generate-conversation-id)))
+    (when (or (not conversation-title)
+              (equal? conversation-title "New Chat"))
+      (set! conversation-title (conversation-title-from-prompt question))
+      (update-console-title self))
+    (set! query-running? #t)
+    (update-stop-tool self #t)
+    (let ((thread
+            (new-thread
+              (lambda ()
+                (gemini-agent-query
+                  question
+                  image: attached-image
+                  system: (get-effective-system-prompt self)
+                  effort: (or agent-effort 'low)
+                  response-id: response-id
+                  history: conversation-messages
+                  cancelled?: (lambda () (not query-running?))
+                  on-port: (lambda (port) (set! query-port port))
+                  on-id: (lambda (id) (set! response-id id))
+                  on-complete:
+                  (lambda (answer final-resp-id history)
+                    (post-event
+                      (lambda ()
+                        (when query-running?
+                          (set! query-running? #f)
+                          (set! query-thread #f)
+                          (set! query-port #f)
+                          (update-stop-tool self #f)
+                          (set! response-id final-resp-id)
+                          (set! conversation-messages
+                            (append conversation-messages
+                                    (list (list 'user question)
+                                          (list 'agent (trim-trailing-whitespace answer)))))
+                          (save-conversation-to-disk self)
+                          (insert-styled self answer 'Output)
+                          (insert-newline self)
+                          (insert-newline self)
+                          (agent-restore-prompt self)
+                          (play-sound "Pop")))))
+                  on-status:
+                  (lambda (status)
+                    @w
+                    (post-event
+                      (lambda ()
+                        (when query-running?
+                          (agent-trace self (format "{a}\n" status))))))
+                  on-thought:
+                  (lambda (thought)
+                    (post-event
+                      (lambda ()
+                        (when query-running?
+                          (agent-trace self (format "Thinking: {a}\n" thought))))))
+                  on-action:
+                  (lambda (action-table)
+                    (let ((action (table-ref action-table "action" #f))
+                          (simplify (lambda (p) (simplify-action-path p agent-context))))
+                      (let ((desc
+                              (cond ((equal? action "grep")
+                                     (let ((dir (table-ref action-table "dir" #f)))
+                                       (if (and dir (not (equal? dir "")) (not (equal? dir ".")))
+                                           (format "grep \"{a}\" in {a}" (table-ref action-table "pattern" "") (simplify dir))
+                                         (format "grep \"{a}\"" (table-ref action-table "pattern" "")))))
+                                    ((equal? action "locate")
+                                     (let ((dir (table-ref action-table "dir" #f)))
+                                       (if (and dir (not (equal? dir "")) (not (equal? dir ".")))
+                                           (format "locate {a} in {a}" (table-ref action-table "pattern" "") (simplify dir))
+                                         (format "locate {a}" (table-ref action-table "pattern" "")))))
+                                    ((equal? action "list_directory")
+                                     (format "list_directory {a}" (simplify (table-ref action-table "path" ""))))
+                                    ((equal? action "read")
+                                     (let ((path (simplify (table-ref action-table "path" "")))
+                                           (offset (table-ref action-table "offset" #f))
+                                           (limit (table-ref action-table "limit" #f)))
+                                       (cond ((and offset limit)
+                                              (format "read {a} (lines {a}-{a})" path offset (+ offset limit -1)))
+                                             (offset
+                                              (format "read {a} (lines {a}-...)" path offset))
+                                             (else
+                                              (format "read {a}" path)))))
+                                    ((equal? action "replace")
+                                     (format "replace in {a}" (simplify (table-ref action-table "path" ""))))
+                                    ((equal? action "write")
+                                     (format "write {a}" (simplify (table-ref action-table "path" ""))))
+                                    ((equal? action "run_test")
+                                     (let ((target (table-ref action-table "target" #f)))
+                                       (if (or (not target) (equal? target "") (equal? target "?"))
+                                           "run_test missing target"
+                                         (format "run_test {a}" target))))
+                                    ((equal? action "git")
+                                     (format "git {a} in {a}" (table-ref action-table "args" "") (simplify (table-ref action-table "dir" ""))))
+                                    ((equal? action "search_definitions")
+                                     (format "search_definitions \"{a}\"" (table-ref action-table "pattern" "")))
+                                    ((equal? action "search_references")
+                                     (format "search_references \"{a}\"" (table-ref action-table "pattern" "")))
+                                    ((equal? action "gsc")
+                                     (let ((dir (table-ref action-table "dir" #f)))
+                                       (if (and dir (not (equal? dir "")) (not (equal? dir ".")))
+                                           (format "gsc {a} in {a}" (table-ref action-table "args" "") (simplify dir))
+                                         (format "gsc {a}" (table-ref action-table "args" "")))))
+                                    (else
+                                     (format "{a}" (or action "?"))))))
+                        (post-event
+                          (lambda ()
+                            (when query-running?
+                              (set! task-steps (+ task-steps 1))
+                              (agent-trace self (format "Action: {a}\n" desc))))))))
+                      on-tokens:
+                      (lambda (tokens)
+                        (post-event
+                          (lambda ()
+                            (when query-running?
+                              (set! token-count tokens)
+                              (update-task-status self)))))))
+              'agent-query)))
+      (set! query-thread thread)
+      (thread-start! thread)))
   
   
   (method public (attach-image self file)
@@ -584,7 +651,10 @@
   (method package (update-task-status self)
     (let ((console (get-console self)))
       (when console
-        (update-task-status console (format-task-status token-count)))))
+        (update-task-status console
+          (if (> task-steps 0)
+              (format-task-status token-count)
+            "")))))
 
 
   (method package (end-task self)

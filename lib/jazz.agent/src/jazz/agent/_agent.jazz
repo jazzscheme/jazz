@@ -272,6 +272,53 @@
            "Continue previous work."))))
 
 
+(definition public (parse-compact-command input)
+  (let ((trimmed (trim-leading-whitespace input)))
+    (let ((prefix-len
+            (cond ((or (equal? trimmed "/pack")
+                       (starts-with? trimmed "/pack ")
+                       (starts-with? trimmed "/pack\t"))
+                   5)
+                  (else #f))))
+      (and prefix-len
+           (trim-whitespace (subseq trimmed prefix-len (string-length trimmed)))))))
+
+
+(definition public (format-compact-prompt (guidance #f) (task: task #f))
+  (let ((has-guidance? (and guidance (not (empty-string? guidance))))
+        (has-task? (and task (not (empty-string? task)))))
+    (string-append
+      "Provide a clear, high-density structured summary of our session so far to compact conversation memory.\n"
+      (if has-task? (format "Original/Current Goal: {a}\n" task) "")
+      (if has-guidance? (format "Focus instructions from user: {a}\n" guidance) "")
+      "Structure your response with markdown headings:\n"
+      "### Goals & Context\n"
+      "### Key Findings & Decisions\n"
+      "### Files Inspected or Modified\n"
+      "### Current State & Immediate Next Steps\n\n"
+      "Be concise, technical, and concrete. Do not call any tools.")))
+
+
+(definition public (format-compact-card summary (tokens-before #f) (tokens-after #f))
+  (let ((header
+          (cond ((and tokens-before tokens-after (> tokens-before 0))
+                 (let ((b (if (>= tokens-before 1000) (format "{a}k" (round (/ tokens-before 1000))) tokens-before))
+                       (a (if (>= tokens-after 1000) (format "{a}k" (round (/ tokens-after 1000))) tokens-after)))
+                   (string-append
+                     "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                     "📦 Context Compacted (Reduced from ~" (->string b) " to ~" (->string a) " tokens)\n"
+                     "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n")))
+                (tokens-before
+                 (let ((b (if (>= tokens-before 1000) (format "{a}k" (round (/ tokens-before 1000))) tokens-before)))
+                   (string-append
+                     "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                     "📦 Context Compacted (~" (->string b) " tokens)\n"
+                     "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n")))
+                (else
+                 "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n📦 Context Compacted\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"))))
+    (string-append header (trim-trailing-whitespace summary) "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")))
+
+
 (definition public (parse-done-command input)
   (let* ((trimmed (trim-whitespace input))
          (prefix-len

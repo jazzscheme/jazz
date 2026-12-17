@@ -508,6 +508,17 @@
              (table-ref usage "totalTokenCount" #f)))))
 
 
+(definition public (gemini-output-tokens reply)
+  (let ((usage (or (table-ref reply "usage" #f)
+                   (table-ref reply "usage_metadata" #f)
+                   (table-ref reply "usageMetadata" #f))))
+    (and usage
+         (or (table-ref usage "candidates_token_count" #f)
+             (table-ref usage "candidatesTokenCount" #f)
+             (table-ref usage "output_tokens" #f)
+             (table-ref usage "outputTokens" #f)))))
+
+
 ;;;
 ;;;; File
 ;;;
@@ -2188,6 +2199,89 @@
                 (else
                  (error "No response text or function call received from Gemini ({a})" (gemini-reply-summary reply))))))))
 )
+
+
+(definition public (gemini-agent-compact prompt
+                                         (system: system #f)
+                                         (response-id: response-id #f)
+                                         (history: history '())
+                                         (effort: effort 'low)
+                                         (cancelled?: cancelled? #f)
+                                         (on-port: on-port #f)
+                                         (on-status: on-status #f))
+  (define (check-cancelled)
+    (when (and cancelled? (cancelled?))
+      (error "Compaction cancelled")))
+
+  (check-cancelled)
+  (when on-status
+    (on-status "Compacting context..."))
+  (let* ((input
+           (if (and (not response-id) (pair? history))
+               (gemini-messages->interaction-input history prompt)
+             prompt))
+         (reply
+           (if response-id
+               (with-exception-catcher
+                 (lambda (exc)
+                   (check-cancelled)
+                   (let ((fallback-input
+                           (if (pair? history)
+                               (gemini-messages->interaction-input history prompt)
+                             prompt)))
+                     (gemini-generate fallback-input
+                                      system: system
+                                      effort: effort
+                                      json?: #f
+                                      tools: #f
+                                      on-port: on-port
+                                      on-status: on-status)))
+                 (lambda ()
+                   (gemini-generate input
+                                    system: system
+                                    response-id: response-id
+                                    effort: effort
+                                    json?: #f
+                                    tools: #f
+                                    on-port: on-port
+                                    on-status: on-status)))
+             (gemini-generate input
+                              system: system
+                              effort: effort
+                              json?: #f
+                              tools: #f
+                              on-port: on-port
+                              on-status: on-status)))
+         (err (table-ref reply "error" #f))
+         (final-reply
+           (if (and err response-id)
+               (let ((fallback-input
+                       (if (pair? history)
+                           (gemini-messages->interaction-input history prompt)
+                         prompt)))
+                 (check-cancelled)
+                 (gemini-generate fallback-input
+                                  system: system
+                                  effort: effort
+                                  json?: #f
+                                  tools: #f
+                                  on-port: on-port
+                                  on-status: on-status))
+             reply))
+         (status (table-ref final-reply "status" #f)))
+    (check-cancelled)
+    (when (or (equal? status "failed") (equal? status "cancelled"))
+      (receive (code err-status msg) (gemini-extract-error-info final-reply)
+        (error (gemini-format-error-message
+                 code
+                 (or err-status status)
+                 msg
+                 (format "Gemini compaction {a}" status)))))
+    (let ((text (gemini-text final-reply))
+          (id (gemini-id final-reply))
+          (total-toks (gemini-tokens final-reply))
+          (out-toks (gemini-output-tokens final-reply)))
+      (values (or text "") id total-toks out-toks))))
 
 
 ;;;

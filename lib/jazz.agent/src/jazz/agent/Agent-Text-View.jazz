@@ -83,6 +83,7 @@
   (slot active-task           initialize #f accessors generate)
   (slot attached-image        initialize #f accessors generate)
   (slot task-steps            initialize 0 accessors generate)
+  (slot token-count           initialize 0 accessors generate)
   
   
   (method override (auto-complete? self)
@@ -305,12 +306,18 @@
                                                (format "gsc {a}" (table-ref action-table "args" "")))))
                                           (else
                                            (format "{a}" (or action "?"))))))
-                               (post-event
-                                 (lambda ()
-                                   (when query-running?
-                                     (set! task-steps (+ task-steps 1))
-                                     (update-task-status self)
-                                     (agent-trace self (format "Action: {a}\n" desc))))))))))
+                                (post-event
+                                  (lambda ()
+                                    (when query-running?
+                                      (set! task-steps (+ task-steps 1))
+                                      (agent-trace self (format "Action: {a}\n" desc))))))))
+                        on-tokens:
+                        (lambda (tokens)
+                          (post-event
+                            (lambda ()
+                              (when query-running?
+                                (set! token-count tokens)
+                                (update-task-status self)))))))
                     'agent-query)))
             (set! query-thread thread)
             (thread-start! thread)))))))))
@@ -336,6 +343,7 @@
     (set! active-task #f)
     (set! attached-image #f)
     (set! task-steps 0)
+    (set! token-count 0)
     (update-task-status self)
     (update-combos self)
     (clear-all self)
@@ -350,7 +358,7 @@
       (stop-dictation self))
     (when query-running?
       (stop-query self))
-    (bind (id title resp-id messages ctx steps f) (load-conversation file)
+    (bind (id title resp-id messages ctx steps f tokens) (load-conversation file)
       (set! conversation-id id)
       (set! conversation-title title)
       (set! conversation-file f)
@@ -360,6 +368,7 @@
       (set! active-task #f)
       (set! attached-image #f)
       (set! task-steps (or steps 0))
+      (set! token-count (or tokens 0))
       (update-task-status self)
       (update-combos self)
       (clear-all self)
@@ -412,7 +421,8 @@
                                      conversation-messages
                                      conversation-file
                                      agent-context
-                                     task-steps)))
+                                     task-steps
+                                     token-count)))
         (set! conversation-file file)
         (update-console-title self)
         file)))
@@ -574,11 +584,12 @@
   (method package (update-task-status self)
     (let ((console (get-console self)))
       (when console
-        (update-task-status console (format-task-status task-steps)))))
+        (update-task-status console (format-task-status token-count)))))
 
 
   (method package (end-task self)
     (set! task-steps 0)
+    (set! token-count 0)
     (set! response-id #f)
     (update-task-status self))
 

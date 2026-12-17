@@ -296,13 +296,16 @@
              rest)))))
 
 
-(definition public (format-task-status steps)
-  (if (> steps 0)
-      (format "Task ({a} {a})" steps (if (= steps 1) "step" "steps"))
-    ""))
+(definition public (format-task-status tokens)
+  (cond ((or (not tokens) (not (number? tokens)) (<= tokens 0))
+         "")
+        ((< tokens 1000)
+         (format "Task ({a} tokens)" tokens))
+        (else
+         (format "Task ({a}k tokens)" (round (/ tokens 1000))))))
 
 
-(definition public (save-conversation id title response-id messages (file #f) (context #f) (task-steps #f))
+(definition public (save-conversation id title response-id messages (file #f) (context #f) (task-steps #f) (token-count #f))
   (let* ((file (or file
                    (let ((dir (find-chats-directory)))
                      (new-file dir (string-append id ".chat")))))
@@ -312,6 +315,7 @@
                   response-id: ,response-id
                   context: ,context
                   task-steps: ,(or task-steps 0)
+                  token-count: ,(or token-count 0)
                   messages: ,messages)))
     (create-directories file)
     (call-with-output-file (parse file)
@@ -334,7 +338,8 @@
             (plist-ref plist messages:)
             (plist-ref plist context:)
             (or (plist-ref plist task-steps:) 0)
-            file))
+            file
+            (or (plist-ref plist token-count:) 0)))
       (error "Invalid conversation file format: {a}" file))))
 
 

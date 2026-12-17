@@ -497,6 +497,17 @@
   (table-ref reply "id" #f))
 
 
+(definition public (gemini-tokens reply)
+  (let ((usage (or (table-ref reply "usage" #f)
+                   (table-ref reply "usage_metadata" #f)
+                   (table-ref reply "usageMetadata" #f))))
+    (and usage
+         (or (table-ref usage "total_tokens" #f)
+             (table-ref usage "totalTokens" #f)
+             (table-ref usage "total_token_count" #f)
+             (table-ref usage "totalTokenCount" #f)))))
+
+
 ;;;
 ;;;; File
 ;;;
@@ -1995,8 +2006,9 @@
                                        (on-status: on-status #f)
                                        (on-thought: on-thought #f)
                                        (on-action: on-action #f)
-                                       (on-observation: on-observation #f)
-                                       (on-id: on-id #f))
+                                        (on-observation: on-observation #f)
+                                        (on-tokens: on-tokens #f)
+                                        (on-id: on-id #f))
   (define (generate-turn current-prompt sys resp-id (use-tools?: use-tools? #t))
     (gemini-generate current-prompt
                      system: sys
@@ -2054,9 +2066,12 @@
                                                                           "2. What changes or actions are still pending.\n"
                                                                           "3. An estimate of remaining steps needed.\n"
                                                                           "4. Ask the user if they would like you to continue or abort.")))))))
-                               (final-reply (generate-turn final-input #f new-id use-tools?: #f))
-                               (final-text (gemini-text final-reply)))
-                          (if (or (pair? (gemini-function-calls final-reply))
+                                (final-reply (generate-turn final-input #f new-id use-tools?: #f))
+                                (final-tokens (gemini-tokens final-reply))
+                                (final-text (gemini-text final-reply)))
+                           (when (and on-tokens final-tokens)
+                             (on-tokens final-tokens))
+                           (if (or (pair? (gemini-function-calls final-reply))
                                   (gemini-blank-text? final-text))
                               (error "No final answer after max turns ({a})" (gemini-reply-summary final-reply))
                             (complete-answer final-text
@@ -2151,6 +2166,10 @@
           (check-cancelled)
           (when (and on-id new-id)
             (on-id new-id))
+          (when on-tokens
+            (let ((toks (gemini-tokens reply)))
+              (when toks
+                (on-tokens toks))))
           (when (or (equal? status "failed") (equal? status "cancelled"))
             (receive (code err-status msg) (gemini-extract-error-info reply)
               (error (gemini-format-error-message
@@ -2189,38 +2208,45 @@
                        (lambda (p)
                          (display (cadr data) p)))
                      (set! data (list "--data-binary" (string-append "@" temp-file)))))
-                 (lambda ()
-                   (let ((port (open-process
-                                 (list
-                                   path: "curl"
-                                   char-encoding: 'UTF
-                                   arguments: `("--silent"
-                                                "--fail-with-body"
-                                                "--request" "POST"
-                                                "--header" ,(string-append "X-goog-api-key: " api-key)
-                                                ,@(flatten-lists (map (lambda (header) (list "--header" header)) headers))
-                                                ,@data
-                                                ,url)))))
-                     (set! curl-port port)
-                     (when on-port
-                       (on-port port))
-                     (let ((text (read-line port #f)))
-                       (let ((status (process-status port)))
-                         (close-port port)
-                         (set! curl-port #f)
-                         (when on-port
-                           (on-port #f))
-                         (cond ((/= status 0)
-                                (receive (code err-status msg) (gemini-extract-error-info (or text ""))
-                                  (if (and (< attempt retries)
-                                           (gemini-overloaded-error? code err-status msg))
-                                      (values #f (* 2 (expt 2 attempt)) #f)
-                                    (values #f #f
-                                            (gemini-format-error-message
-                                              code
-                                              (or err-status status)
-                                              msg
-                                              "Gemini request failed")))))
+                  (lambda ()
+                    (let ((port (open-process
+                                  (list
+                                    path: "curl"
+                                    char-encoding: 'UTF
+                                    stderr-redirection: #t
+                                    arguments: `("--silent"
+                                                 "--show-error"
+                                                 "--fail-with-body"
+                                                 "--request" "POST"
+                                                 "--header" ,(string-append "X-goog-api-key: " api-key)
+                                                 ,@(flatten-lists (map (lambda (header) (list "--header" header)) headers))
+                                                 ,@data
+                                                 ,url)))))
+                      (set! curl-port port)
+                      (when on-port
+                        (on-port port))
+                      (let ((text (let read-all ((acc '()))
+                                    (let ((line (read-line port #\newline #t)))
+                                      (if (eof-object? line)
+                                          (apply string-append (reverse acc))
+                                        (read-all (cons line acc)))))))
+                        (let* ((raw-status (process-status port))
+                               (status (quotient raw-status 256)))
+                          (close-port port)
+                          (set! curl-port #f)
+                          (when on-port
+                            (on-port #f))
+                          (cond ((/= status 0)
+                                 (receive (code err-status msg) (gemini-extract-error-info (or text ""))
+                                   (if (and (< attempt retries)
+                                            (gemini-overloaded-error? code err-status msg))
+                                       (values #f (* 2 (expt 2 attempt)) #f)
+                                     (values #f #f
+                                             (gemini-format-error-message
+                                               code
+                                               (or err-status status)
+                                               (or msg (and (not (equal? text "")) text))
+                                               "Gemini request failed")))))
                                ((not (string? text))
                                 (values #f #f "Gemini returned empty response"))
                                (else

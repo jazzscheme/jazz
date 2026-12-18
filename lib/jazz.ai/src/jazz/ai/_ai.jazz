@@ -157,12 +157,12 @@
                      (list (cons "path" (gemini-string-param "File path"))
                            (cons "content" (gemini-string-param "Full file contents")))
                      '("path" "content"))
-    (gemini-function "run_process"
+    (gemini-function "run_test"
                      "Run a JazzScheme product test or a .jazz test script synchronously to completion and return its output. target is required."
                      (list (cons "target" (gemini-string-param "Product name such as ai or agent, or a .jazz file path such as experiments/actions/hello.jazz")))
                      '("target"))
     (gemini-function "debug_process"
-                     "Spawn a JazzScheme product or .jazz script asynchronously as a live debuggee attached to the debugger at port 55000 (or specified port)."
+                     "Debug a JazzScheme product or .jazz script asynchronously as a live debuggee attached to the debugger at port 55000 (or specified port)."
                      (list (cons "target" (gemini-string-param "Product name such as yoda, or a .jazz file path"))
                            (cons "port" (gemini-int-param "Optional debugger port (defaults to 55000)")))
                      '("target"))
@@ -208,7 +208,16 @@
     (gemini-function "debug_quit"
                      "Terminate and quit a running debuggee process."
                      (list (cons "process" (gemini-string-param "Process title (e.g. \"yoda.lab\")")))
-                     '("process"))))
+                     '("process"))
+    (gemini-function "debug_evaluate"
+                     "Evaluate a JazzScheme expression or definition in an active debuggee process (equivalent to Jedi's Ctrl-Enter). Note: In Jazz syntax, top-level evaluation requires a container. When evaluating definitions or code extracted from a source file, include its enclosing (module ...) and (class ...) wrappers. For standalone expressions or ad-hoc queries like (+ 1 2), wrap them in an anonymous script container: (script jazz (+ 1 2)) or (script jazz (import (jazz.io)) ...)."
+                     (list (cons "process" (gemini-string-param "Process title (e.g. \"yoda.lab\") or cookie"))
+                           (cons "code" (gemini-string-param "The complete code string to evaluate. Must be wrapped in a container: (script jazz ...) for ad-hoc expressions, or enclosing (module ...)/(class ...) wrappers when evaluating code from a source file"))
+                           (cons "container" (gemini-string-param "Source file path container for error reporting (e.g. \"/path/to/file.jazz\")"))
+                           (cons "line" (gemini-int-param "0-based start line number"))
+                           (cons "col" (gemini-int-param "0-based start column number"))
+                           (cons "syntax" (gemini-string-param "Optional syntax dialect (defaults to \"jazz\")")))
+                     '("process" "code" "container"))))
 
 
 (definition public (gemini-generate prompt
@@ -971,12 +980,12 @@
   (set! *jazz-binary* (if (string? path) (new File (tokenise-filename path)) path)))
 
 
-(definition public (gemini-run-test target
-                                    (arguments: arguments '())
-                                    (repositories: repositories #f)
-                                    (work-dir: work-dir #f)
-                                    (max-lines: max-lines 200)
-                                    (timeout: timeout 30))
+(definition public (gemini-run-process target
+                                       (arguments: arguments '())
+                                       (repositories: repositories #f)
+                                       (work-dir: work-dir #f)
+                                       (max-lines: max-lines 200)
+                                       (timeout: timeout 30))
   (let* ((jazz-bin (get-jazz-binary))
          (target-str (format "{a}" target))
          (dir (or work-dir "/Users/cartier/Devel/jedi/app/stable"))
@@ -1035,10 +1044,6 @@
                  (loop (+ count 1) (cons line lines)))))))))
 
 
-(definition public gemini-run-process
-  gemini-run-test)
-
-
 (definition public (get-debugger-listening-port)
   (let ((listener (with-exception-catcher (lambda (e) #f)
                     (lambda () (get-remote-listener purpose: 'debugging)))))
@@ -1065,12 +1070,12 @@
     (when num (table-set! *cookie-processes* num #f))))
 
 
-(definition (find-process-cookie debugged-proc)
+(definition (find-process-cookie debugged-process)
   (continuation-capture
     (lambda (return)
       (table-iterate *cookie-processes*
-        (lambda (cookie proc)
-          (when (and proc (debugged=? proc debugged-proc))
+        (lambda (cookie process)
+          (when (and process (debugged=? process debugged-process))
             (continuation-return return cookie))))
       #f)))
 
@@ -1357,12 +1362,12 @@
                                (lambda (exc) '())
                                (lambda () (get-processes debugger validate-liveness?: #t)))))
               (for-each
-                (lambda (proc)
-                  (let* ((title (or (with-exception-catcher (lambda (e) #f) (lambda () (process-title debugger proc)))
+                (lambda (process)
+                  (let* ((title (or (with-exception-catcher (lambda (e) #f) (lambda () (process-title debugger process)))
                                     "Process"))
-                         (live? (with-exception-catcher (lambda (e) #f) (lambda () (process-live? debugger proc))))
+                         (live? (with-exception-catcher (lambda (e) #f) (lambda () (process-live? debugger process))))
                          (threads (if live?
-                                      (or (with-exception-catcher (lambda (e) '()) (lambda () (process-threads debugger proc))) '())
+                                      (or (with-exception-catcher (lambda (e) '()) (lambda () (process-threads debugger process))) '())
                                     '()))
                          (stopped-info '()))
                     (for-each
@@ -1371,11 +1376,11 @@
                                (stops (if (pair? thread/stops) (cdr thread/stops) '())))
                           (when (pair? stops)
                             (let* ((stop (car stops))
-                                   (kind (with-exception-catcher (lambda (e) #f) (lambda () (stop-kind debugger proc stop))))
-                                   (reason (with-exception-catcher (lambda (e) #f) (lambda () (stop-reason debugger proc stop))))
-                                   (loc (with-exception-catcher (lambda (e) #f) (lambda () (stop-location debugger proc stop))))
+                                   (kind (with-exception-catcher (lambda (e) #f) (lambda () (stop-kind debugger process stop))))
+                                   (reason (with-exception-catcher (lambda (e) #f) (lambda () (stop-reason debugger process stop))))
+                                   (loc (with-exception-catcher (lambda (e) #f) (lambda () (stop-location debugger process stop))))
                                    (loc-str (if loc (format " at {a}" loc) ""))
-                                   (tname (present-thread-name (with-exception-catcher (lambda (e) #f) (lambda () (get-thread-name debugger proc thread))))))
+                                   (tname (present-thread-name (with-exception-catcher (lambda (e) #f) (lambda () (get-thread-name debugger process thread))))))
                               (set! stopped-info
                                     (cons (format "    * Thread {a} STOPPED [{a}]: {a}{a}"
                                                   tname
@@ -1384,8 +1389,8 @@
                                                   loc-str)
                                           stopped-info))))))
                       threads)
-                    (let* ((debugged-proc (new Debugged-Process debugger proc proc))
-                           (cookie (find-process-cookie debugged-proc))
+                    (let* ((debugged-process (new Debugged-Process debugger process process))
+                           (cookie (find-process-cookie debugged-process))
                            (tag (if cookie (format "[{a}] " cookie) ""))
                            (header (format "- {a}\"{a}\" (live: {a}, threads: {a}, stopped: {a})"
                                            tag
@@ -1416,11 +1421,11 @@
         (else (->string name))))
 
 
-(definition (ai-find-stopped-thread proc-pattern thread-pattern)
-  (let ((debugged (get-cookie-process proc-pattern)))
+(definition (ai-find-stopped-thread process-pattern thread-pattern)
+  (let ((debugged (get-cookie-process process-pattern)))
     (if (and debugged (live? debugged))
         (let ((debugger (get-debugger debugged))
-              (proc (get-reference debugged))
+              (process (get-reference debugged))
               (threads (with-exception-catcher (lambda (e) '()) (lambda () (get-threads debugged)))))
           (continuation-capture
             (lambda (return)
@@ -1433,30 +1438,30 @@
                     (when (or (equal? tname thread-pattern)
                               (equal? tid thread-pattern)
                               (string-search (downcase thread-pattern) (downcase tname)))
-                      (continuation-return return (values debugger proc (get-reference thread) (and (pair? stops) (last stops)))))))
+                      (continuation-return return (values debugger process (get-reference thread) (and (pair? stops) (last stops)))))))
                 threads)
-              (values debugger proc #f #f))))
+              (values debugger process #f #f))))
       (continuation-capture
         (lambda (return)
           (for-each
             (lambda (debugger)
               (let ((processes (with-exception-catcher (lambda (e) '()) (lambda () (get-processes debugger validate-liveness?: #t)))))
                 (for-each
-                  (lambda (proc)
-                    (let ((title (or (with-exception-catcher (lambda (e) #f) (lambda () (process-title debugger proc))) "")))
-                      (when (or (equal? title proc-pattern)
-                                (string-search (downcase proc-pattern) (downcase title)))
-                        (let ((threads (with-exception-catcher (lambda (e) '()) (lambda () (process-threads debugger proc)))))
+                  (lambda (process)
+                    (let ((title (or (with-exception-catcher (lambda (e) #f) (lambda () (process-title debugger process))) "")))
+                      (when (or (equal? title process-pattern)
+                                (string-search (downcase process-pattern) (downcase title)))
+                        (let ((threads (with-exception-catcher (lambda (e) '()) (lambda () (process-threads debugger process)))))
                           (for-each
                             (lambda (thread/stops)
                               (let* ((thread (if (pair? thread/stops) (car thread/stops) thread/stops))
                                      (stops (if (pair? thread/stops) (cdr thread/stops) '()))
-                                     (tname (present-thread-name (with-exception-catcher (lambda (e) #f) (lambda () (get-thread-name debugger proc thread)))))
-                                     (tid (->string (with-exception-catcher (lambda (e) #f) (lambda () (get-thread-id debugger proc thread))))))
+                                     (tname (present-thread-name (with-exception-catcher (lambda (e) #f) (lambda () (get-thread-name debugger process thread)))))
+                                     (tid (->string (with-exception-catcher (lambda (e) #f) (lambda () (get-thread-id debugger process thread))))))
                                 (when (or (equal? tname thread-pattern)
                                           (equal? tid thread-pattern)
                                           (string-search (downcase thread-pattern) (downcase tname)))
-                                  (continuation-return return (values debugger proc thread (and (pair? stops) (last stops)))))))
+                                  (continuation-return return (values debugger process thread (and (pair? stops) (last stops)))))))
                             threads)))))
                   processes)))
             (get-debuggers))
@@ -1464,23 +1469,23 @@
 
 
 (definition public (ai-debug-stack process-name thread-name start-frame frame-count include-variables)
-  (receive (debugger proc thread stop) (ai-find-stopped-thread process-name thread-name)
+  (receive (debugger process thread stop) (ai-find-stopped-thread process-name thread-name)
     (cond ((not debugger)
            (format "Process \"{a}\" or thread \"{a}\" not found in active debuggers." process-name thread-name))
           ((not stop)
            (format "Thread \"{a}\" in process \"{a}\" is not currently stopped." thread-name process-name))
           (else
-           (let* ((frames (with-exception-catcher (lambda (e) '()) (lambda () (stop-frames debugger proc stop))))
+           (let* ((frames (with-exception-catcher (lambda (e) '()) (lambda () (stop-frames debugger process stop))))
                   (total-frames (length frames))
                   (start (max 0 (min start-frame total-frames)))
                   (end (min (+ start frame-count) total-frames))
                   (slice (subseq frames start end))
-                  (reason (with-exception-catcher (lambda (e) #f) (lambda () (stop-reason debugger proc stop))))
-                  (loc (with-exception-catcher (lambda (e) #f) (lambda () (stop-location debugger proc stop))))
+                  (reason (with-exception-catcher (lambda (e) #f) (lambda () (stop-reason debugger process stop))))
+                  (loc (with-exception-catcher (lambda (e) #f) (lambda () (stop-location debugger process stop))))
                   (lines (new-queue)))
              (enqueue lines (format "Call stack for \"{a}\" / Thread \"{a}\" [{a} total frames, showing #{a} to #{a}]:"
-                                    (process-title debugger proc)
-                                    (present-thread-name (get-thread-name debugger proc thread))
+                                    (process-title debugger process)
+                                    (present-thread-name (get-thread-name debugger process thread))
                                     total-frames
                                     start
                                     (if (> end start) (- end 1) start)))
@@ -1491,11 +1496,11 @@
                         (idx start))
                (unless (null? scan)
                  (let* ((frame (car scan))
-                        (fname (or (with-exception-catcher (lambda (e) #f) (lambda () (frame-name debugger proc frame)))
+                        (fname (or (with-exception-catcher (lambda (e) #f) (lambda () (frame-name debugger process frame)))
                                    "<lambda>"))
-                        (floc (with-exception-catcher (lambda (e) #f) (lambda () (frame-location debugger proc frame))))
-                        (hidden? (with-exception-catcher (lambda (e) #f) (lambda () (frame-hidden? debugger proc frame))))
-                        (interp? (with-exception-catcher (lambda (e) #f) (lambda () (frame-interpreted? debugger proc frame))))
+                        (floc (with-exception-catcher (lambda (e) #f) (lambda () (frame-location debugger process frame))))
+                        (hidden? (with-exception-catcher (lambda (e) #f) (lambda () (frame-hidden? debugger process frame))))
+                        (interp? (with-exception-catcher (lambda (e) #f) (lambda () (frame-interpreted? debugger process frame))))
                         (loc-str (if floc (format " at {a}" floc) ""))
                         (hidden-str (if hidden? " [hidden]" ""))
                         (interp-str (if interp? " [interpreted]" "")))
@@ -1506,7 +1511,7 @@
                                           hidden-str
                                           interp-str))
                    (when include-variables
-                     (let ((vars (with-exception-catcher (lambda (e) '()) (lambda () (frame-variables debugger proc frame :lexical)))))
+                     (let ((vars (with-exception-catcher (lambda (e) '()) (lambda () (frame-variables debugger process frame :lexical)))))
                        (if (null? vars)
                            (enqueue lines "    Variables: (none)")
                          (begin
@@ -1525,8 +1530,8 @@
              (join (queue-list lines) "\n"))))))
 
 
-(definition (ai-find-process proc-pattern)
-  (let ((debugged (get-cookie-process proc-pattern)))
+(definition (ai-find-process process-pattern)
+  (let ((debugged (get-cookie-process process-pattern)))
     (if (and debugged (live? debugged))
         (values (get-debugger debugged) (get-reference debugged) (get-title debugged))
       (continuation-capture
@@ -1535,11 +1540,11 @@
             (lambda (debugger)
               (let ((processes (with-exception-catcher (lambda (e) '()) (lambda () (get-processes debugger validate-liveness?: #t)))))
                 (for-each
-                  (lambda (proc)
-                    (let ((title (or (with-exception-catcher (lambda (e) #f) (lambda () (process-title debugger proc))) "")))
-                      (when (or (equal? title proc-pattern)
-                                (string-search (downcase proc-pattern) (downcase title)))
-                        (continuation-return return (values debugger proc title)))))
+                  (lambda (process)
+                    (let ((title (or (with-exception-catcher (lambda (e) #f) (lambda () (process-title debugger process))) "")))
+                      (when (or (equal? title process-pattern)
+                                (string-search (downcase process-pattern) (downcase title)))
+                        (continuation-return return (values debugger process title)))))
                   processes)))
             (get-debuggers))
           (values #f #f #f))))))
@@ -1549,7 +1554,7 @@
   (if (or (equal? (downcase process-name) "jedi")
           (equal? (downcase process-name) "jedi.app"))
       "Refusing to quit Jedi IDE process."
-    (receive (debugger proc title) (ai-find-process process-name)
+    (receive (debugger process title) (ai-find-process process-name)
       (cond ((not debugger)
              (format "Process \"{a}\" not found in active debuggers." process-name))
             ((equal? (downcase title) "jedi")
@@ -1562,8 +1567,33 @@
                    (display-exception exc port)
                    (format "Error quitting process \"{a}\": {a}" title (trim-whitespace (get-output-string port)))))
                (lambda ()
-                 (process-quit debugger proc)
+                 (process-quit debugger process)
                  (format "Process \"{a}\" terminated." title))))))))
+
+
+(definition public (ai-debug-evaluate process-name code container line col (syntax "jazz"))
+  (receive (debugger process title) (ai-find-process process-name)
+    (cond ((not debugger)
+           (format "Process \"{a}\" not found in active debuggers." process-name))
+          (else
+           (with-exception-catcher
+             (lambda (exc)
+               (let ((port (open-output-string)))
+                 (display-exception exc port)
+                 (format "Error evaluating in \"{a}\": {a}" title (trim-whitespace (get-output-string port)))))
+             (lambda ()
+               (let* ((syntax-sym (if (symbol? syntax) syntax (string->symbol (format "{a}" syntax))))
+                      (line-num (cond ((number? line) line)
+                                      ((string? line) (or (string->number line) 0))
+                                      (else 0)))
+                      (col-num (cond ((number? col) col)
+                                     ((string? col) (or (string->number col) 0))
+                                     (else 0))))
+                 (receive (walk-error result)
+                          (evaluate-expressions process #f syntax-sym code container line-num col-num 'ai #f #f)
+                   (if walk-error
+                       (format "Walk problems evaluating in \"{a}\":\n{a}" title walk-error)
+                     (format "Evaluated in \"{a}\": {a}" title result))))))))))
 
 
 ;;;
@@ -1575,7 +1605,7 @@
   (string-append
     "Protocol:\n"
     "The runtime declares your tools with a JSON Schema. Call those functions directly. Do not wrap calls in JSON, and do not invent names.\n"
-    "The declared tools are: grep, read, replace, write, run_test, locate, list_directory, git, search_definitions, search_references, gsc.\n"
+    "The declared tools are: grep, read, replace, write, run_test, debug_process, locate, list_directory, git, search_definitions, search_references, gsc.\n"
     "To search definition symbols in the Lisp catalog use search_definitions. To search symbol references use search_references. To search raw text, string literals, comments, or non-Lisp files use grep. To find files by name use locate.\n"
     "\n"
     "Creating or editing files MUST be done with write or replace.\n"
@@ -1788,19 +1818,18 @@
                  (error "Missing 'path' in write action: {s}" (table->list action-table))
                (let ((target (gemini-write-file path (or content ""))))
                  (list 'write (parse target) (format "Successfully wrote {a}" (parse target)))))))
-          ((or (equal? action "run_process")
-               (equal? action "run_test"))
+          ((equal? action "run_test")
            (let ((product (or (table-ref action-table "target" #f)
                               (table-ref action-table "product" #f)))
                  (repositories (table-ref action-table "repositories" #f))
                  (arguments (table-ref action-table "arguments" '()))
                  (work-dir (table-ref action-table "work_dir" #f)))
              (if (or (not product) (equal? product "") (equal? product "?"))
-                 (error "run_process requires 'target': a product name (e.g. ai, agent, yoda) or a .jazz file path. Got: {s}" (table->list action-table))
-               (receive (output status failed?) (gemini-run-test product
-                                                                 repositories: repositories
-                                                                 arguments: (if (list? arguments) arguments '())
-                                                                 work-dir: work-dir)
+                 (error "run_test requires 'target': a product name (e.g. ai, agent, yoda) or a .jazz file path. Got: {s}" (table->list action-table))
+               (receive (output status failed?) (gemini-run-process product
+                                                                    repositories: repositories
+                                                                    arguments: (if (list? arguments) arguments '())
+                                                                    work-dir: work-dir)
                  (list (string->symbol action) product output)))))
           ((equal? action "debug_process")
            (let ((target (or (table-ref action-table "target" #f)
@@ -1855,21 +1884,32 @@
            (let ((result (ai-debug-processes)))
              (list 'debug_processes #f result)))
           ((equal? action "debug_stack")
-           (let ((proc (table-ref action-table "process" #f))
+           (let ((process (table-ref action-table "process" #f))
                  (thrd (table-ref action-table "thread" #f))
                  (start (table-ref action-table "start_frame" 0))
                  (count (table-ref action-table "frame_count" 20))
                  (vars? (table-ref action-table "include_variables" #t)))
-             (if (or (not proc) (not thrd))
+             (if (or (not process) (not thrd))
                  (error "debug_stack requires 'process' and 'thread': {s}" (table->list action-table))
-               (let ((result (ai-debug-stack proc thrd start count vars?)))
-                 (list 'debug_stack (format "{a}:{a}" proc thrd) result)))))
+               (let ((result (ai-debug-stack process thrd start count vars?)))
+                 (list 'debug_stack (format "{a}:{a}" process thrd) result)))))
           ((equal? action "debug_quit")
-           (let ((proc (table-ref action-table "process" #f)))
-             (if (not proc)
+           (let ((process (table-ref action-table "process" #f)))
+             (if (not process)
                  (error "debug_quit requires 'process': {s}" (table->list action-table))
-               (let ((result (ai-debug-quit proc)))
-                 (list 'debug_quit proc result)))))
+               (let ((result (ai-debug-quit process)))
+                 (list 'debug_quit process result)))))
+          ((equal? action "debug_evaluate")
+           (let ((process (table-ref action-table "process" #f))
+                 (code (table-ref action-table "code" #f))
+                 (container (table-ref action-table "container" #f))
+                 (line (table-ref action-table "line" 0))
+                 (col (table-ref action-table "col" 0))
+                 (syntax (table-ref action-table "syntax" "jazz")))
+             (if (or (not process) (not code) (not container))
+                 (error "debug_evaluate requires 'process', 'code', and 'container': {s}" (table->list action-table))
+               (let ((result (ai-debug-evaluate process code container line col syntax)))
+                 (list 'debug_evaluate process result)))))
           (else
            (error "Unknown action '{a}': {s}" action (table->list action-table))))))
 

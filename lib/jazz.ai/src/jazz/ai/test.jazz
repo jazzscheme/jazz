@@ -1,4 +1,4 @@
-﻿;;;==============
+;;;==============
 ;;;  JazzScheme
 ;;;==============
 ;;;
@@ -100,7 +100,7 @@
   (let ((run-process (let loop ((scan tools))
                        (cond ((null? scan)
                               #f)
-                             ((equal? (table-ref (car scan) "name" #f) "run_process")
+                             ((equal? (table-ref (car scan) "name" #f) "run_test")
                               (car scan))
                              (else
                               (loop (cdr scan)))))))
@@ -296,14 +296,14 @@
     (display "  [PASS] Live ReAct loop query and on-id tracking\n")
     (force-output (current-output-port))))
 
-;; Test 10: gemini-run-test and structured RUN_TEST action
-(display "Testing gemini-run-test on 'agent'...\n")
+;; Test 10: gemini-run-process and structured RUN_TEST action
+(display "Testing gemini-run-process on 'agent'...\n")
 (force-output (current-output-port))
-(receive (output status failed?) (gemini-run-test 'agent)
+(receive (output status failed?) (gemini-run-process 'agent)
   (assert (= status 0))
   (assert (not failed?))
   (assert (string-search output "All jazz.agent tests passed successfully!"))
-  (display "  [PASS] gemini-run-test 'agent'\n"))
+  (display "  [PASS] gemini-run-process 'agent'\n"))
 
 (let* ((action-table (list (list->table (list (cons "action" "run_test") (cons "product" "agent")))))
        (results (gemini-run-actions action-table)))
@@ -324,14 +324,14 @@
   (assert failed?)
   (display "  [PASS] gemini-run-actions missing run_test target fails loud\n"))
 
-;; Test 10b: gemini-run-test executing a script file directly
+;; Test 10b: gemini-run-process executing a script file directly
 (let ((temp-script (get-temporary-file extension: "jazz")))
   (gemini-write-file temp-script "(display \"Hello from JazzScheme!\\n\")\n")
-  (receive (out stat fail?) (gemini-run-test (parse temp-script))
+  (receive (out stat fail?) (gemini-run-process (parse temp-script))
     (assert (= stat 0))
     (assert (not fail?))
     (assert (string-search out "Hello from JazzScheme!"))
-    (display "  [PASS] gemini-run-test with direct script file\n"))
+    (display "  [PASS] gemini-run-process with direct script file\n"))
   (delete temp-script))
 
 ;; Test 10c: search_definitions action
@@ -369,14 +369,14 @@
     (assert (string? (caddr r))))
   (display "  [PASS] gemini-run-actions with debug_processes\n"))
 
-;; Test 10g: run_process and debug_process actions
-(let* ((action-table (list (list->table (list (cons "action" "run_process") (cons "target" "yoda.lab")))))
+;; Test 10g: run_test and debug_process actions
+(let* ((action-table (list (list->table (list (cons "action" "run_test") (cons "target" "yoda.lab")))))
        (results (gemini-run-actions action-table)))
   (assert (= (length results) 1))
   (let ((r (car results)))
-    (assert (eq? (car r) 'run_process))
+    (assert (eq? (car r) 'run_test))
     (assert (string-search (caddr r) "All yoda.lab tests passed successfully!")))
-  (display "  [PASS] gemini-run-actions with run_process\n"))
+  (display "  [PASS] gemini-run-actions with run_test\n"))
 
 (let* ((action-table (list (list->table (list (cons "action" "debug_process") (cons "target" "yoda.lab")))))
        (results (gemini-run-actions action-table)))
@@ -413,6 +413,21 @@
          (results-jedi (gemini-run-actions action-table-jedi)))
     (assert (equal? (caddr (car results-jedi)) "Refusing to quit Jedi IDE process.")))
   (display "  [PASS] gemini-run-actions with debug_quit\n"))
+
+;; Test 10j: debug_evaluate action
+(let* ((action-table (list (list->table (list (cons "action" "debug_evaluate")
+                                             (cons "process" "non-existent")
+                                             (cons "code" "(+ 1 1)")
+                                             (cons "container" "/tmp/test.jazz")
+                                             (cons "line" 0)
+                                             (cons "col" 0)
+                                             (cons "syntax" "jazz")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_evaluate))
+    (assert (string-search (caddr r) "not found")))
+  (display "  [PASS] gemini-run-actions with debug_evaluate\n"))
 
 ;; Test 11: Modular agent profiles and system prompts
 (let ((coder-prompt (get-agent-system-prompt 'coder))

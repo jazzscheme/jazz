@@ -183,6 +183,27 @@
   (delete temp-file)
   (display "  [PASS] gemini-str-replace with uniqueness contract\n"))
 
+;; Test 6: move_file and delete_file tools
+(let ((temp-file-1 (get-temporary-file prefix: "test_ai_file_1"))
+      (temp-file-2 (get-temporary-file prefix: "test_ai_file_2")))
+  (when (exists? temp-file-1) (delete temp-file-1))
+  (when (exists? temp-file-2) (delete temp-file-2))
+  ;; Write file 1
+  (gemini-write-file (parse temp-file-1) "Hello Move & Delete")
+  (assert (exists? temp-file-1))
+  ;; Move file 1 to file 2 via gemini-run-actions
+  (let ((results (gemini-run-actions (list (list->table (list (cons "action" "move_file")
+                                                              (cons "source" (parse temp-file-1))
+                                                              (cons "destination" (parse temp-file-2))))))))
+    (assert (not (exists? temp-file-1)))
+    (assert (exists? temp-file-2))
+    (assert (equal? (gemini-read-file (parse temp-file-2) line-numbers?: #f) "Hello Move & Delete")))
+  ;; Delete file 2 via gemini-run-actions
+  (let ((results (gemini-run-actions (list (list->table (list (cons "action" "delete_file")
+                                                              (cons "path" (parse temp-file-2))))))))
+    (assert (not (exists? temp-file-2))))
+  (display "  [PASS] move_file and delete_file actions\n"))
+
 ;; Test 7: gemini-find-outer-braces and gemini-parse-reply
 (let ((raw-actions "Here is my plan:\n```json\n{\n  \"thought\": \"Locate Agent-Text-View\",\n  \"actions\": [{\"action\": \"grep\", \"pattern\": \"Agent-Text-View\"}]\n}\n```\nHope that helps!")
       (raw-answer "```json\n{\n  \"thought\": \"Found answer\",\n  \"answer\": \"It is in Agent-Text-View.jazz\"\n}\n```")

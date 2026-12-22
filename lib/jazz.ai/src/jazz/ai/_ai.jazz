@@ -157,6 +157,15 @@
                      (list (cons "path" (gemini-string-param "File path"))
                            (cons "content" (gemini-string-param "Full file contents")))
                      '("path" "content"))
+    (gemini-function "move_file"
+                     "Move or rename a file from source path to destination path. Creates destination parent directories if needed."
+                     (list (cons "source" (gemini-string-param "Source file path"))
+                           (cons "destination" (gemini-string-param "Destination file path")))
+                     '("source" "destination"))
+    (gemini-function "delete_file"
+                     "Delete an existing file."
+                     (list (cons "path" (gemini-string-param "File path to delete")))
+                     '("path"))
     (gemini-function "run_test"
                      "Run a JazzScheme product test or a .jazz test script synchronously to completion and return its output. target is required."
                      (list (cons "target" (gemini-string-param "Product name such as ai or agent, or a .jazz file path such as experiments/actions/hello.jazz")))
@@ -261,7 +270,7 @@
     (cond ((string? prompt)
            (if image
                (list (gemini-user-input prompt images: (if (list? image) image (list image))))
-             (list (list->table (list (cons "type" "text") (cons "text" prompt))))))
+             (list (gemini-user-input prompt))))
           ((list? prompt)
            prompt)
           (else
@@ -770,6 +779,24 @@
                                                  (+ match-start old-len)
                                                  (cons new-string (cons prefix pieces)))))))))
                   (loop (+ found old-len) (cons found matches)))))))))))
+
+
+(definition public (gemini-delete-file file)
+  (let ((target (gemini-resolve-file file)))
+    (if (not (exists? target))
+        (error "File does not exist: {a}" (parse target))
+      (delete target)
+      target)))
+
+
+(definition public (gemini-move-file source destination)
+  (let ((src (gemini-resolve-file source))
+        (dst (gemini-resolve-file destination)))
+    (if (not (exists? src))
+        (error "Source file does not exist: {a}" (parse src))
+      (create-directories (get-parent dst))
+      (rename src dst)
+      dst)))
 
 
 ;;;
@@ -1605,10 +1632,11 @@
   (string-append
     "Protocol:\n"
     "The runtime declares your tools with a JSON Schema. Call those functions directly. Do not wrap calls in JSON, and do not invent names.\n"
-    "The declared tools are: grep, read, replace, write, run_test, debug_process, locate, list_directory, git, search_definitions, search_references, gsc.\n"
+    "The declared tools are: grep, read, replace, write, move_file, delete_file, run_test, debug_process, locate, list_directory, git, search_definitions, search_references, gsc.\n"
     "To search definition symbols in the Lisp catalog use search_definitions. To search symbol references use search_references. To search raw text, string literals, comments, or non-Lisp files use grep. To find files by name use locate.\n"
     "\n"
     "Creating or editing files MUST be done with write or replace.\n"
+    "Moving/renaming files or deleting files should be done with move_file and delete_file.\n"
     "Never paste source files, markdown headings of .jazz paths, or code fences of modules into the answer.\n"
     "If the files are not yet on disk, you are not done: call write or replace, then continue.\n"
     "When the task is complete, reply in plain text with a short summary of paths changed and test results. No source files.\n"
@@ -1618,14 +1646,16 @@
     "2. read: path is required. offset is a 1-based start line. limit is a line count.\n"
     "3. replace: path, old_string, and new_string are required. old_string MUST be unique unless replace_all is true.\n"
     "4. write: path and content are required. Prefer replace for existing files.\n"
-    "5. run_test: target is REQUIRED. Use a product name (ai, agent) or a .jazz file path such as experiments/actions/hello.jazz.\n"
+    "5. move_file: source and destination are required. Move or rename a file, creating destination directories if necessary.\n"
+    "6. delete_file: path is required. Deletes the file at path.\n"
+    "7. run_test: target is REQUIRED. Use a product name (ai, agent) or a .jazz file path such as experiments/actions/hello.jazz.\n"
     "   Never call run_test without target, and never use placeholders like \"?\" or \"\".\n"
-    "6. locate: pattern is a glob such as *hello.jazz. dir is optional.\n"
-    "7. list_directory: path is required. Use a real path such as experiments, not \".\".\n"
-    "8. git: args and dir are required. args is a command string like 'log -n 5' or 'diff'. dir is the repository path.\n"
-    "9. search_definitions: pattern is required. An Alex Shinn irregex string to search JazzScheme/Lisp definition symbol names in Jedi's catalog (fast, untyped symbol index).\n"
-    "10. search_references: pattern is required. An Alex Shinn irregex string to search JazzScheme/Lisp symbol reference occurrences in Jedi's catalog. Note: operates on untyped Lisp symbols and does not search inside string literals or comments; use grep for strings.\n"
-    "11. gsc: args is required. Invoke the Gambit Scheme Compiler (gsc) with command line arguments (e.g. \"-c foo.scm\" or \"-e '(pp 123)'\"). dir is optional.\n"
+    "8. locate: pattern is a glob such as *hello.jazz. dir is optional.\n"
+    "9. list_directory: path is required. Use a real path such as experiments, not \".\".\n"
+    "10. git: args and dir are required. args is a command string like 'log -n 5' or 'diff'. dir is the repository path.\n"
+    "11. search_definitions: pattern is required. An Alex Shinn irregex string to search JazzScheme/Lisp definition symbol names in Jedi's catalog (fast, untyped symbol index).\n"
+    "12. search_references: pattern is required. An Alex Shinn irregex string to search JazzScheme/Lisp symbol reference occurrences in Jedi's catalog. Note: operates on untyped Lisp symbols and does not search inside string literals or comments; use grep for strings.\n"
+    "13. gsc: args is required. Invoke the Gambit Scheme Compiler (gsc) with command line arguments (e.g. \"-c foo.scm\" or \"-e '(pp 123)'\"). dir is optional.\n"
     "\n"
     "Directory & Root Boundaries (STRICT):\n"
     "- You are strictly confined to the registered workspace roots (defined below or in attached context, e.g. zen.md, awake.md).\n"
@@ -1693,6 +1723,10 @@
     "         ...)\n"
     "   - Use idiomatic class definitions: `(class <Name> extends <Super> ...)`, `(slot <name> initialize <val> accessors generate)`, `(method override (<name> self ...) ...)`, and `(property <name> initialize <val> accessors generate)`.\n"
     "   - When creating packages, properly define `.package` with `title`, `stage`, `root`, `products` (including `run`, `test`, `update`, `dependencies`), and reference `.project`.\n"
+    "\n"
+    "6. Formatting & Presentation:\n"
+    "   - NEVER use markdown/ASCII grid tables (| col1 | col2 |). Tables wrap and misalign across variable fonts and narrow console displays, becoming unreadable.\n"
+    "   - Present comparisons, mappings, or structured records as clean bullet pairs, indented lists, or distinct cards with bold labels.\n"
     "\n"
     (base-agent-protocol)))
 
@@ -1818,6 +1852,25 @@
                  (error "Missing 'path' in write action: {s}" (table->list action-table))
                (let ((target (gemini-write-file path (or content ""))))
                  (list 'write (parse target) (format "Successfully wrote {a}" (parse target)))))))
+          ((equal? action "move_file")
+           (let ((source (or (table-ref action-table "source" #f)
+                             (table-ref action-table "src" #f)
+                             (table-ref action-table "from" #f)))
+                 (destination (or (table-ref action-table "destination" #f)
+                                  (table-ref action-table "dest" #f)
+                                  (table-ref action-table "dst" #f)
+                                  (table-ref action-table "to" #f))))
+             (if (or (not source) (not destination))
+                 (error "Missing parameters in move_file action: {s}" (table->list action-table))
+               (let ((target (gemini-move-file source destination)))
+                 (list 'move_file (parse target) (format "Successfully moved {a} to {a}" source (parse target)))))))
+          ((equal? action "delete_file")
+           (let ((path (or (table-ref action-table "path" #f)
+                           (table-ref action-table "file" #f))))
+             (if (not path)
+                 (error "Missing 'path' in delete_file action: {s}" (table->list action-table))
+               (let ((target (gemini-delete-file path)))
+                 (list 'delete_file (parse target) (format "Successfully deleted {a}" (parse target)))))))
           ((equal? action "run_test")
            (let ((product (or (table-ref action-table "target" #f)
                               (table-ref action-table "product" #f)))

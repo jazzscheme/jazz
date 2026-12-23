@@ -391,6 +391,23 @@
         (string-search msg-lower "temporarily unavailable"))))
 
 
+(definition public (gemini-transient-network-error? code status msg)
+  (let ((msg-lower (if (string? msg) (downcase msg) ""))
+        (status-str (if status (->string status) ""))
+        (code-num (cond ((number? code) code)
+                        ((string? code) (string->number code))
+                        (else #f))))
+    (or (gemini-overloaded-error? code status msg)
+        (equal? code-num 502)
+        (equal? code-num 504)
+        (equal? status-str "56")
+        (string-search msg-lower "connection reset by peer")
+        (string-search msg-lower "recv failure")
+        (string-search msg-lower "timed out")
+        (string-search msg-lower "operation timed out")
+        (string-search msg-lower "couldn't connect to server"))))
+
+
 (definition public (gemini-quota-error? code status msg)
   (let ((msg-lower (if (string? msg) (downcase msg) ""))
         (status-str (if status (->string status) ""))
@@ -994,7 +1011,10 @@
 
 
 (definition *jazz-binary*
-  {File :root "Users" "cartier" "Devel" "jedi" "app" "stable" "build" "stable" "jazz"})
+  (let ((yoda-bin {File :root "Users" "cartier" "Devel" "yoda" "app" "stable" "build" "stable" "jazz"}))
+    (if (exists? yoda-bin)
+        yoda-bin
+      {File :root "Users" "cartier" "Devel" "jedi" "app" "stable" "build" "stable" "jazz"})))
 
 
 (definition public (get-jazz-binary)
@@ -1015,10 +1035,15 @@
                                        (timeout: timeout 30))
   (let* ((jazz-bin (get-jazz-binary))
          (target-str (format "{a}" target))
-         (dir (or work-dir "/Users/cartier/Devel/jedi/app/stable"))
+         (dir (or work-dir
+                  (if (exists? {Directory :root "Users" "cartier" "Devel" "yoda" "app" "stable"})
+                      "/Users/cartier/Devel/yoda/app/stable"
+                    "/Users/cartier/Devel/jedi/app/stable")))
          (repo-args (if repositories
                         (list "-repositories" (format "{a}" repositories))
-                      '()))
+                      (if (exists? {Directory :root "Users" "cartier" "Devel" "yoda" "app" "stable"})
+                          '("-repositories" ".")
+                        '())))
          (extra-args (if (list? arguments) arguments '()))
          (file-target? (or (string-ends-with? target-str ".jazz")
                            (string-ends-with? target-str ".scm")
@@ -1186,7 +1211,7 @@
 ;;;
 
 
-(definition (split-command-arguments str)
+(definition public (split-command-arguments str)
   (let ((len (string-length str)))
     (let loop ((i 0)
                (current '())
@@ -1616,9 +1641,9 @@
                       (col-num (cond ((number? col) col)
                                      ((string? col) (or (string->number col) 0))
                                      (else 0))))
-                 (receive (walk-error result)
-                          (evaluate-expressions process #f syntax-sym code container line-num col-num 'ai #f #f)
-                   (if walk-error
+                  (receive (walk-error result)
+                           (evaluate-expressions process #f syntax-sym code container line-num col-num 'ai #f)
+                    (if walk-error
                        (format "Walk problems evaluating in \"{a}\":\n{a}" title walk-error)
                      (format "Evaluated in \"{a}\": {a}" title result))))))))))
 
@@ -2109,6 +2134,7 @@
 
 
 (definition public (gemini-agent-query prompt
+                                       (model: model #f)
                                        (image: image #f)
                                        (system: system default-agent-system-prompt)
                                        (response-id: response-id #f)
@@ -2127,6 +2153,7 @@
                                         (on-id: on-id #f))
   (define (generate-turn current-prompt sys resp-id (use-tools?: use-tools? #t))
     (gemini-generate current-prompt
+                     model: model
                      system: sys
                      response-id: resp-id
                      effort: effort
@@ -2409,20 +2436,20 @@
                          (display (cadr current-data) p)
                          (force-output p)))
                      (set! current-data (list "--data-binary" (string-append "@" temp-file)))))
-                 (lambda ()
-                   (let ((port (open-process
-                                 (list
-                                   path: "curl"
-                                   char-encoding: 'UTF
-                                   stderr-redirection: #t
-                                   arguments: `("--silent"
-                                                "--show-error"
-                                                "--fail-with-body"
-                                                "--request" "POST"
-                                                "--header" ,(string-append "X-goog-api-key: " api-key)
-                                                ,@(flatten-lists (map (lambda (header) (list "--header" header)) headers))
-                                                ,@current-data
-                                                ,url)))))
+                  (lambda ()
+                    (let ((port (open-process
+                                  (list
+                                    path: "curl"
+                                    char-encoding: 'UTF
+                                    stderr-redirection: #t
+                                    arguments: `("--silent"
+                                                 "--show-error"
+                                                 "--fail-with-body"
+                                                 "--request" "POST"
+                                                 "--header" ,(string-append "X-goog-api-key: " api-key)
+                                                 ,@(flatten-lists (map (lambda (header) (list "--header" header)) headers))
+                                                 ,@current-data
+                                                 ,url)))))
                       (set! curl-port port)
                       (when on-port
                         (on-port port))
@@ -2440,7 +2467,7 @@
                           (cond ((/= status 0)
                                  (receive (code err-status msg) (gemini-extract-error-info (or text ""))
                                    (if (and (< attempt retries)
-                                            (gemini-overloaded-error? code err-status msg))
+                                            (gemini-transient-network-error? code err-status (or msg text)))
                                        (values #f (* 2 (expt 2 attempt)) #f)
                                      (values #f #f
                                              (gemini-format-error-message
@@ -2448,27 +2475,27 @@
                                                (or err-status status)
                                                (or msg (and (not (equal? text "")) text))
                                                "Gemini request failed")))))
-                               ((not (string? text))
-                                (values #f #f "Gemini returned empty response"))
-                               (else
-                                (let ((parsed (with-exception-catcher
-                                                (lambda (exc) #f)
-                                                (lambda () (string->json text)))))
-                                  (if (not parsed)
-                                      (values #f #f "Gemini returned invalid JSON")
-                                    (let ((err (table-ref parsed "error" #f)))
-                                      (if err
-                                          (receive (code err-status msg) (gemini-extract-error-info parsed)
-                                            (if (and (< attempt retries)
-                                                     (gemini-overloaded-error? code err-status msg))
-                                                (values #f (* 2 (expt 2 attempt)) #f)
-                                              (values #f #f
-                                                      (gemini-format-error-message
-                                                        code
-                                                        err-status
-                                                        msg
-                                                        "Gemini error"))))
-                                        (values parsed #f #f)))))))))))
+                                ((not (string? text))
+                                 (values #f #f "Gemini returned empty response"))
+                                (else
+                                 (let ((parsed (with-exception-catcher
+                                                 (lambda (exc) #f)
+                                                 (lambda () (string->json text)))))
+                                   (if (not parsed)
+                                       (values #f #f "Gemini returned invalid JSON")
+                                     (let ((err (table-ref parsed "error" #f)))
+                                       (if err
+                                           (receive (code err-status msg) (gemini-extract-error-info parsed)
+                                             (if (and (< attempt retries)
+                                                      (gemini-transient-network-error? code err-status msg))
+                                                 (values #f (* 2 (expt 2 attempt)) #f)
+                                               (values #f #f
+                                                       (gemini-format-error-message
+                                                         code
+                                                         err-status
+                                                         msg
+                                                         "Gemini error"))))
+                                         (values parsed #f #f)))))))))))
                  (lambda ()
                    (when curl-port
                      (close-port curl-port)

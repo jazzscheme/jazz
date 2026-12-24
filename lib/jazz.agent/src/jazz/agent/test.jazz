@@ -175,6 +175,22 @@
                   "debug_processes"))
   (display "  [PASS] format-action-description\n"))
 
+;; Test 10: context dependencies and reference resolution
+(let ((sample-md "## Roots & Repositories\n- **jazz**: `/Users/cartier/Devel/jedi/app/stable/jazz`\n- **contexts**: `/Users/cartier/.yoda/contexts`\n  - `yoda.md`: Yoda architecture\n  - `avatar.md`: Avatar client\n- **references**:\n  - `coding.md`: Coding conventions\n"))
+  (let ((ctxs (extract-contexts-from-text sample-md))
+        (refs (extract-references-from-text sample-md))
+        (roots (extract-roots-from-text sample-md)))
+    (assert (member "yoda.md" ctxs))
+    (assert (member "avatar.md" ctxs))
+    (assert (member "coding.md" refs))
+    (assert (= (length roots) 1))
+    (assert (equal? (car (car roots)) "jazz"))))
+
+(receive (resolved-ctxs resolved-refs roots) (resolve-all-contexts "avatar.md")
+  (assert (pair? resolved-ctxs))
+  (assert (pair? roots))
+  (display "  [PASS] context DAG and reference resolution\n"))
+
 (display "All jazz.agent tests passed successfully!\n")
 (force-output (current-output-port))
 

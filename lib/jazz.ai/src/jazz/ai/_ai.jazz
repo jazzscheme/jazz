@@ -2001,12 +2001,14 @@
                      ((extension=? ext "webp") "image/webp")
                      ((extension=? ext "gif") "image/gif")
                      (else "image/png")))
-         (u8vec (load-binary target))
-         (b64 (u8vector->base64-string u8vec)))
-    (list->table
-      (list (cons "type" "image")
-            (cons "mime_type" mime)
-            (cons "data" b64)))))
+         (u8vec (and (exists? target) (load-binary target)))
+         (b64 (and u8vec (> (u8vector-length u8vec) 0) (u8vector->base64-string u8vec))))
+    (if b64
+        (list->table
+          (list (cons "type" "image")
+                (cons "mime_type" mime)
+                (cons "data" b64)))
+      #f)))
 
 
 (definition public (gemini-parse-prompt-interleaved text (images: images '()))
@@ -2023,10 +2025,16 @@
                             parts
                           (cons (list->table (list (cons "type" "text") (cons "text" trailing))) parts))))
               ;; Put any extra standalone images passed directly via keyword first
-              (let ((extra-parts
-                      (map (lambda (img)
-                             (if (table? img) img (gemini-file->image-part img)))
-                           (if (list? images) images (list images)))))
+              (let* ((raw-imgs (cond ((not images) '())
+                                     ((list? images) images)
+                                     (else (list images))))
+                     (extra-parts
+                       (let filter-loop ((scan raw-imgs) (res '()))
+                         (if (null? scan)
+                             (reverse res)
+                           (let* ((img (car scan))
+                                  (part (if (table? img) img (gemini-file->image-part img))))
+                             (filter-loop (cdr scan) (if (table? part) (cons part res) res)))))))
                 (append extra-parts (reverse acc))))
           ;; Found [image: ...
           (let ((close-idx (string-search text "]" start: (+ idx marker-len))))
@@ -2051,10 +2059,14 @@
                                                     (cons "text" (format "[Image missing: {a}]" filepath))))
                                  prefix-parts))
                          (lambda ()
-                           (let ((img-item (gemini-file->image-part filepath))
-                                 (desc-item (list->table (list (cons "type" "text")
-                                                               (cons "text" (format "[Attached image: {a}]" basename))))))
-                             (cons img-item (cons desc-item prefix-parts)))))))
+                           (let ((img-item (gemini-file->image-part filepath)))
+                             (if img-item
+                                 (let ((desc-item (list->table (list (cons "type" "text")
+                                                                     (cons "text" (format "[Attached image: {a}]" basename))))))
+                                   (cons img-item (cons desc-item prefix-parts)))
+                               (cons (list->table (list (cons "type" "text")
+                                                        (cons "text" (format "[Image missing: {a}]" filepath))))
+                                     prefix-parts)))))))
                 (loop (+ close-idx 1) annotated-parts)))))))))
 
 
@@ -2385,30 +2397,32 @@
 (definition (call-gemini api-key model headers data url (on-port: on-port #f) (on-status: on-status #f) (retries: retries 3))
   (let loop-try ((attempt 0))
     (let ((temp-file #f)
-          (curl-port #f))
+          (curl-port #f)
+          (current-data data))
       (receive (result retry-delay error-to-raise)
                (dynamic-wind
                  (lambda ()
-                   (when (and (pair? data) (string=? (car data) "--data"))
+                   (when (and (pair? current-data) (string=? (car current-data) "--data"))
                      (set! temp-file (string-append "/tmp/gemini_payload_" (number->string (random-integer 1000000000)) ".json"))
                      (call-with-output-file (list path: temp-file char-encoding: 'UTF)
                        (lambda (p)
-                         (display (cadr data) p)))
-                     (set! data (list "--data-binary" (string-append "@" temp-file)))))
-                  (lambda ()
-                    (let ((port (open-process
-                                  (list
-                                    path: "curl"
-                                    char-encoding: 'UTF
-                                    stderr-redirection: #t
-                                    arguments: `("--silent"
-                                                 "--show-error"
-                                                 "--fail-with-body"
-                                                 "--request" "POST"
-                                                 "--header" ,(string-append "X-goog-api-key: " api-key)
-                                                 ,@(flatten-lists (map (lambda (header) (list "--header" header)) headers))
-                                                 ,@data
-                                                 ,url)))))
+                         (display (cadr current-data) p)
+                         (force-output p)))
+                     (set! current-data (list "--data-binary" (string-append "@" temp-file)))))
+                 (lambda ()
+                   (let ((port (open-process
+                                 (list
+                                   path: "curl"
+                                   char-encoding: 'UTF
+                                   stderr-redirection: #t
+                                   arguments: `("--silent"
+                                                "--show-error"
+                                                "--fail-with-body"
+                                                "--request" "POST"
+                                                "--header" ,(string-append "X-goog-api-key: " api-key)
+                                                ,@(flatten-lists (map (lambda (header) (list "--header" header)) headers))
+                                                ,@current-data
+                                                ,url)))))
                       (set! curl-port port)
                       (when on-port
                         (on-port port))

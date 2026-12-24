@@ -84,6 +84,8 @@
   (slot attached-image        initialize #f accessors generate)
   (slot task-steps            initialize 0 accessors generate)
   (slot token-count           initialize 0 accessors generate)
+  (slot cached-tokens         initialize 0 accessors generate)
+  (slot task-cost             initialize #f accessors generate)
   
   
   (method override (auto-complete? self)
@@ -333,11 +335,13 @@
                             (set! task-steps (+ task-steps 1))
                             (agent-trace self (format "Action: {a}\n" desc)))))))
                       on-tokens:
-                      (lambda (tokens)
+                      (lambda (tokens (prompt-toks #f) (cached-toks #f) (output-toks #f) (cost #f))
                         (post-event
                           (lambda ()
                             (when query-running?
                               (set! token-count tokens)
+                              (when cached-toks (set! cached-tokens cached-toks))
+                              (when cost (set! task-cost cost))
                               (update-task-status self)))))))
               'agent-query)))
       (set! query-thread thread)
@@ -365,6 +369,8 @@
     (set! attached-image #f)
     (set! task-steps 0)
     (set! token-count 0)
+    (set! cached-tokens 0)
+    (set! task-cost #f)
     (update-task-status self)
     (update-combos self)
     (clear-all self)
@@ -606,14 +612,14 @@
     (let ((console (get-console self)))
       (when console
         (update-task-status console
-          (if (> task-steps 0)
-              (format-task-status token-count)
-            "")))))
+          (format-task-status token-count cached: cached-tokens cost: task-cost)))))
 
 
   (method package (end-task self)
     (set! task-steps 0)
     (set! token-count 0)
+    (set! cached-tokens 0)
+    (set! task-cost #f)
     (set! response-id #f)
     (update-task-status self))
 

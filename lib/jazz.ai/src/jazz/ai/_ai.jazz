@@ -543,6 +543,28 @@
              (table-ref usage "totalTokenCount" #f)))))
 
 
+(definition public (gemini-prompt-tokens reply)
+  (let ((usage (or (table-ref reply "usage" #f)
+                   (table-ref reply "usage_metadata" #f)
+                   (table-ref reply "usageMetadata" #f))))
+    (and usage
+         (or (table-ref usage "prompt_token_count" #f)
+             (table-ref usage "promptTokenCount" #f)
+             (table-ref usage "prompt_tokens" #f)
+             (table-ref usage "promptTokens" #f)))))
+
+
+(definition public (gemini-cached-tokens reply)
+  (let ((usage (or (table-ref reply "usage" #f)
+                   (table-ref reply "usage_metadata" #f)
+                   (table-ref reply "usageMetadata" #f))))
+    (and usage
+         (or (table-ref usage "cached_content_token_count" #f)
+             (table-ref usage "cachedContentTokenCount" #f)
+             (table-ref usage "cached_tokens" #f)
+             (table-ref usage "cachedTokens" #f)))))
+
+
 (definition public (gemini-output-tokens reply)
   (let ((usage (or (table-ref reply "usage" #f)
                    (table-ref reply "usage_metadata" #f)
@@ -552,6 +574,21 @@
              (table-ref usage "candidatesTokenCount" #f)
              (table-ref usage "output_tokens" #f)
              (table-ref usage "outputTokens" #f)))))
+
+
+(definition public (gemini-estimate-cost (prompt-tokens 0) (cached-tokens 0) (output-tokens 0))
+  (let* ((p (or prompt-tokens 0))
+         (c (min (or cached-tokens 0) p))
+         (uncached (- p c))
+         (o (or output-tokens 0))
+         ;; Standard Gemini Flash pricing (per million tokens):
+         ;; Uncached prompt: $0.10 / M ($0.00000010 / tok)
+         ;; Cached prompt (75% discount): $0.025 / M ($0.000000025 / tok)
+         ;; Candidates / output: $0.40 / M ($0.00000040 / tok)
+         (uncached-cost (* uncached 0.00000010))
+         (cached-cost (* c 0.000000025))
+         (output-cost (* o 0.00000040)))
+    (+ uncached-cost cached-cost output-cost)))
 
 
 ;;;
@@ -2217,8 +2254,12 @@
                                 (final-reply (generate-turn final-input #f new-id use-tools?: #f))
                                 (final-tokens (gemini-tokens final-reply))
                                 (final-text (gemini-text final-reply)))
-                           (when (and on-tokens final-tokens)
-                             (on-tokens final-tokens))
+                            (when (and on-tokens final-tokens)
+                              (let* ((prompt-toks (gemini-prompt-tokens final-reply))
+                                     (cached-toks (gemini-cached-tokens final-reply))
+                                     (output-toks (gemini-output-tokens final-reply))
+                                     (cost (gemini-estimate-cost prompt-toks cached-toks output-toks)))
+                                (on-tokens final-tokens prompt-toks cached-toks output-toks cost)))
                            (if (or (pair? (gemini-function-calls final-reply))
                                   (gemini-blank-text? final-text))
                               (error "No final answer after max turns ({a})" (gemini-reply-summary final-reply))
@@ -2317,7 +2358,11 @@
           (when on-tokens
             (let ((toks (gemini-tokens reply)))
               (when toks
-                (on-tokens toks))))
+                (let* ((prompt-toks (gemini-prompt-tokens reply))
+                       (cached-toks (gemini-cached-tokens reply))
+                       (output-toks (gemini-output-tokens reply))
+                       (cost (gemini-estimate-cost prompt-toks cached-toks output-toks)))
+                  (on-tokens toks prompt-toks cached-toks output-toks cost)))))
           (when (or (equal? status "failed") (equal? status "cancelled"))
             (receive (code err-status msg) (gemini-extract-error-info reply)
               (error (gemini-format-error-message

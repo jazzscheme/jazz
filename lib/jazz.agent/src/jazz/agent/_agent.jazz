@@ -605,13 +605,35 @@
              rest)))))
 
 
-(definition public (format-task-status tokens)
+(definition public (format-task-cost cost)
+  (cond ((or (not cost) (not (number? cost)) (<= cost 0))
+         #f)
+        ((< cost 0.0001)
+         "<$0.0001")
+        ((< cost 0.01)
+         (format "${r precision: 4}" cost))
+        (else
+         (format "${r precision: 3}" cost))))
+
+
+(definition public (format-task-status tokens (cached: cached #f) (cost: cost #f))
   (cond ((or (not tokens) (not (number? tokens)) (<= tokens 0))
          "")
-        ((< tokens 1000)
-         (format "Task ({a} tokens)" tokens))
         (else
-         (format "Task ({a}k tokens)" (round (/ tokens 1000))))))
+         (let* ((tok-str
+                  (if (< tokens 1000)
+                      (format "{a}" tokens)
+                    (format "{a}k" (round (/ tokens 1000)))))
+                (cost-str (and cost (format-task-cost cost)))
+                (cached-pct
+                  (and cached (> cached 0) tokens (> tokens 0)
+                       (round (* (/ cached tokens) 100)))))
+           (cond ((and cost-str cached-pct (> cached-pct 0))
+                  (format "Task ({a} tok - {a}% cached - {a})" tok-str cached-pct cost-str))
+                 (cost-str
+                  (format "Task ({a} tok - {a})" tok-str cost-str))
+                 (else
+                  (format "Task ({a} tokens)" tok-str)))))))
 
 
 (definition public (save-conversation id title response-id messages (file #f) (context #f) (task-steps #f) (token-count #f))

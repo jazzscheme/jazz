@@ -273,6 +273,25 @@
   (assert (equal? (table-ref (caddr parsed) "text" #f) " After: done"))
   (display "  [PASS] gemini-parse-prompt-interleaved with missing and interleaved parts\n"))
 
+;; Test 8e: gemini token usage extraction and cost estimation
+(let ((metadata (list->table
+                  (list (cons "promptTokenCount" 40000)
+                        (cons "cachedContentTokenCount" 30000)
+                        (cons "candidatesTokenCount" 2000)
+                        (cons "totalTokenCount" 42000)))))
+  (assert (= (gemini-prompt-tokens metadata) 40000))
+  (assert (= (gemini-cached-tokens metadata) 30000))
+  (assert (= (gemini-output-tokens metadata) 2000))
+  (assert (= (gemini-tokens metadata) 42000))
+  ;; 10k uncached prompt @ $0.10/M = $0.001
+  ;; 30k cached prompt @ $0.025/M = $0.00075
+  ;; 2k output @ $0.40/M = $0.0008
+  ;; total = $0.00255
+  (let ((cost (gemini-estimate-cost 40000 2000 cached: 30000)))
+    (assert (> cost 0.0025))
+    (assert (< cost 0.0026)))
+  (display "  [PASS] gemini token usage and cost estimation\n"))
+
 ;; Test 9: Live autonomous ReAct loop query
 (display "Testing live autonomous ReAct loop query with gemini-agent-query...\n")
 (force-output (current-output-port))
@@ -303,8 +322,12 @@
           (newline)
           (force-output (current-output-port)))
         on-tokens:
-        (lambda (tokens)
-          (display (string-append "  Agent Tokens: " (format "{a}" tokens) "\n"))
+        (lambda (tokens (prompt-toks #f) (cached-toks #f) (output-toks #f) (cost #f))
+          (display (string-append "  Agent Tokens: " (format "{a}" tokens)
+                                  " prompt: " (format "{a}" prompt-toks)
+                                  " cached: " (format "{a}" cached-toks)
+                                  " output: " (format "{a}" output-toks)
+                                  " cost: " (format "{a}" cost) "\n"))
           (force-output (current-output-port))))
     (assert (string? answer))
     (assert (string-search answer "gemini-3.8-flash"))

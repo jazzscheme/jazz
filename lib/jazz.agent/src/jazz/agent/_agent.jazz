@@ -168,7 +168,7 @@
                               (val-part (trim-whitespace (subseq trimmed (+ colon 1))))
                               (tick1 (string-search val-part "`"))
                               (clean-name (trim-whitespace root-name)))
-                         (unless (or (equal? clean-name "contexts") (equal? clean-name "references"))
+                         (unless (or (equal? clean-name "contexts") (equal? clean-name "references") (equal? clean-name "system"))
                            (if tick1
                                (let* ((after-tick1 (subseq val-part (+ tick1 1)))
                                       (tick2 (string-search after-tick1 "`")))
@@ -247,12 +247,15 @@
       (reverse contexts))))
 
 
-(definition public (extract-references-from-text text)
+(definition (extract-named-list-from-text text prefix-header)
+  ;; prefix-header is e.g. "references" or "system"
   (if (not text)
       '()
     (let ((lines (split-lines text))
-          (refs '())
-          (in-refs-section? #f))
+          (items '())
+          (in-section? #f)
+          (bold-header (string-append "- **" prefix-header "**:"))
+          (plain-header (string-append "- " prefix-header ":")))
       (for-each
         (lambda (line)
           (let* ((trimmed (trim-whitespace line))
@@ -261,9 +264,10 @@
                                    (loop (+ i 1))
                                  i))))
             (cond ((starts-with? trimmed "## ")
-                   (set! in-refs-section? #f))
-                  ((starts-with? trimmed "- **references**:")
-                   (set! in-refs-section? #t)
+                   (set! in-section? #f))
+                  ((or (starts-with? trimmed bold-header)
+                       (starts-with? trimmed plain-header))
+                   (set! in-section? #t)
                    (let ((colon (string-search trimmed ":")))
                      (when colon
                        (let ((val (trim-whitespace (subseq trimmed (+ colon 1) (string-length trimmed)))))
@@ -272,19 +276,27 @@
                              (for-each
                                (lambda (p)
                                  (let ((name (clean-context-token p)))
-                                   (when (and (> (string-length name) 3) (not (member name refs)))
-                                     (set! refs (cons name refs)))))
+                                   (when (and (> (string-length name) 0) (not (member name items)))
+                                     (set! items (cons name items)))))
                                parts)))))))
-                  ((and in-refs-section? (starts-with? trimmed "- **"))
-                   (set! in-refs-section? #f))
-                  ((and in-refs-section? (>= raw-indent 2) (or (starts-with? trimmed "- ") (starts-with? trimmed "* ")))
+                  ((and in-section? (starts-with? trimmed "- **"))
+                   (set! in-section? #f))
+                  ((and in-section? (>= raw-indent 2) (or (starts-with? trimmed "- ") (starts-with? trimmed "* ")))
                    (let ((name (clean-context-token trimmed)))
-                     (when (and (> (string-length name) 3) (not (member name refs)))
-                       (set! refs (cons name refs)))))
-                  ((and in-refs-section? (not (starts-with? trimmed "-")) (not (starts-with? trimmed "*")) (> (string-length trimmed) 0))
-                   (set! in-refs-section? #f)))))
+                     (when (and (> (string-length name) 0) (not (member name items)))
+                       (set! items (cons name items)))))
+                  ((and in-section? (not (starts-with? trimmed "-")) (not (starts-with? trimmed "*")) (> (string-length trimmed) 0))
+                   (set! in-section? #f)))))
         lines)
-      (reverse refs))))
+      (reverse items))))
+
+
+(definition public (extract-references-from-text text)
+  (extract-named-list-from-text text "references"))
+
+
+(definition public (extract-system-from-text text)
+  (extract-named-list-from-text text "system"))
 
 
 (definition public (resolve-all-contexts initial-names)
@@ -295,6 +307,7 @@
         (resolved-contexts '())
         (resolved-references '())
         (aggregated-roots '())
+        (system-references '())
         (visited-contexts '())
         (visited-refs '()))
     (letrec ((visit-context
@@ -306,9 +319,11 @@
                        (when content
                          (let ((dep-ctxs (extract-contexts-from-text content))
                                (dep-refs (extract-references-from-text content))
+                               (dep-sys (extract-system-from-text content))
                                (roots (extract-roots-from-text content)))
                            (for-each visit-context dep-ctxs)
                            (for-each visit-reference dep-refs)
+                           (for-each visit-system dep-sys)
                            (for-each
                              (lambda (r)
                                (unless (assoc (car r) aggregated-roots)
@@ -322,19 +337,40 @@
                      (set! visited-refs (cons rname visited-refs))
                      (let ((content (get-reference-content rname)))
                        (when content
-                         (set! resolved-references (cons (cons rname content) resolved-references)))))))))
+                         (let ((dep-refs (extract-references-from-text content)))
+                           (for-each visit-reference dep-refs))
+                         (set! resolved-references (cons (cons rname content) resolved-references))))))))
+             (visit-system
+               (lambda (sys)
+                 (let ((sname (if (string-ends-with? sys ".md") sys (string-append sys ".md"))))
+                   (unless (member sname system-references)
+                     (set! system-references (cons sname system-references))
+                     (let ((content (get-reference-content sname)))
+                       (when content
+                         (let ((dep-refs (extract-references-from-text content))
+                               (dep-sys (extract-system-from-text content)))
+                           (for-each visit-reference dep-refs)
+                           (for-each visit-system dep-sys)))))))))
       (for-each visit-context names)
       (values (reverse resolved-contexts)
               (reverse resolved-references)
-              (reverse aggregated-roots)))))
+              (reverse aggregated-roots)
+              (reverse system-references)))))
 
 
 (definition public (build-contexts-system-prompt initial-names (base-prompt #f))
-  (receive (resolved-contexts resolved-references aggregated-roots)
+  (receive (resolved-contexts resolved-references aggregated-roots system-references)
            (resolve-all-contexts initial-names)
     (let ((parts '()))
-      (when base-prompt
-        (set! parts (cons base-prompt parts)))
+      (if (pair? system-references)
+          (for-each
+            (lambda (sname)
+              (let ((content (get-reference-content sname)))
+                (when content
+                  (set! parts (cons content parts)))))
+            system-references)
+        (when base-prompt
+          (set! parts (cons base-prompt parts))))
       (when (pair? resolved-references)
         (for-each
           (lambda (pair)
@@ -358,7 +394,7 @@
   (or (registered-roots-override)
       (if (not context-name)
           '()
-        (receive (resolved-contexts resolved-references aggregated-roots)
+        (receive (resolved-contexts resolved-references aggregated-roots system-references)
                  (resolve-all-contexts context-name)
           aggregated-roots))))
 

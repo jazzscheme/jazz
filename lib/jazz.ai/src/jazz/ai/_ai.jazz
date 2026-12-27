@@ -38,10 +38,12 @@
 (module jazz.ai jazz
 
 
-(export (jazz.ai.settings)
+(export (jazz.ai.context)
+        (jazz.ai.settings)
         (jazz.ai.tools))
 
-(import (jazz.ai.settings)
+(import (jazz.ai.context)
+        (jazz.ai.settings)
         (jazz.ai.tools)
         (base64)
         (jazz.catalog)
@@ -575,57 +577,6 @@
          (cached-cost (* c 0.000000025))
          (output-cost (* o 0.00000040)))
     (+ uncached-cost cached-cost output-cost)))
-
-
-;;;
-;;;; Agent Profiles
-;;;
-
-
-(definition (read-base-reference-prompt)
-  (let ((file {File Home ".yoda" "references" "base.md"}))
-    (if (exists? file)
-        (call-with-input-file (path-settings file char-encoding: 'UTF)
-          (lambda (port) (read-line port #f)))
-      #f)))
-
-
-(definition public (format-search-roots-protocol)
-  (let ((lines
-          (map (lambda (root)
-                 (let ((p (parse root)))
-                   (format "- {a}{%}" p)))
-               *search-roots*)))
-    (string-append
-      "Workspace search roots:\n"
-      (apply string-append lines))))
-
-
-(definition public (coding-agent-system-prompt)
-  (let ((base (or (read-base-reference-prompt) ""))
-        (roots (format-search-roots-protocol)))
-    (if (equal? base "")
-        roots
-      (string-append base "\n\n" roots))))
-
-
-(definition *agent-profiles*
-  '())
-
-
-(definition public (register-agent-profile name prompt)
-  (set! *agent-profiles* (cons (cons name prompt) *agent-profiles*)))
-
-
-(definition public (get-agent-system-prompt (profile 'coder))
-  (cond ((assq profile *agent-profiles*)
-         => cdr)
-        (else
-         (coding-agent-system-prompt))))
-
-
-(definition public (default-agent-system-prompt)
-  (coding-agent-system-prompt))
 
 
 (definition public (gemini-find-outer-braces text)

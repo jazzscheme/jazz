@@ -1,0 +1,416 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;; AI Context
+;;;
+;;;  The contents of this file are subject to the Mozilla Public License Version
+;;;  1.1 (the "License"); you may not use this file except in compliance with
+;;;  the License. You may obtain a copy of the License at
+;;;  http://www.mozilla.org/MPL/
+;;;
+;;;  Software distributed under the License is distributed on an "AS IS" basis,
+;;;  WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
+;;;  for the specific language governing rights and limitations under the
+;;;  License.
+;;;
+;;;  The Original Code is JazzScheme.
+;;;
+;;;  The Initial Developer of the Original Code is Guillaume Cartier.
+;;;  Portions created by the Initial Developer are Copyright (C) 1996-2018
+;;;  the Initial Developer. All Rights Reserved.
+;;;
+;;;  Contributor(s):
+;;;
+;;;  Alternatively, the contents of this file may be used under the terms of
+;;;  the GNU General Public License Version 2 or later (the "GPL"), in which
+;;;  case the provisions of the GPL are applicable instead of those above. If
+;;;  you wish to allow use of your version of this file only under the terms of
+;;;  the GPL, and not to allow others to use your version of this file under the
+;;;  terms of the MPL, indicate your decision by deleting the provisions above
+;;;  and replace them with the notice and other provisions required by the GPL.
+;;;  If you do not delete the provisions above, a recipient may use your version
+;;;  of this file under the terms of any one of the MPL or the GPL.
+;;;
+;;;  See www.jazzscheme.org for details.
+
+
+(module jazz.ai.context jazz
+
+
+(import (jazz.ai.settings)
+        (jazz.io)
+        (jazz.json))
+
+
+;;;
+;;;; Directories
+;;;
+
+
+(definition public (find-contexts-directory)
+  (let ((dir {Directory Home ".yoda" "contexts"}))
+    (unless (exists? dir)
+      (create-directories dir))
+    dir))
+
+
+(definition public (find-references-directory)
+  (let ((dir {Directory Home ".yoda" "references"}))
+    (unless (exists? dir)
+      (create-directories dir))
+    dir))
+
+
+(definition public (get-available-contexts)
+  (let ((dir (find-contexts-directory)))
+    (if (exists? dir)
+        (let ((files (collect-files dir
+                       (lambda (f)
+                         (string-ends-with? (get-name f) ".md")))))
+          (cons '(#f "None")
+                (map (lambda (f)
+                       (let* ((name (get-name f))
+                              (base (substring name 0 (- (string-length name) 3))))
+                         (list name (capitalize base))))
+                     files)))
+      '((#f "None")))))
+
+
+(definition public (get-context-content name)
+  (if name
+      (let* ((filename (if (string-ends-with? name ".md") name (string-append name ".md")))
+             (file (new-file (find-contexts-directory) filename)))
+        (if (exists? file)
+            (call-with-input-file (path-settings file char-encoding: 'UTF)
+              (lambda (port) (read-line port #f)))
+          #f))
+    #f))
+
+
+(definition public (get-reference-content name)
+  (if name
+      (let* ((filename (if (string-ends-with? name ".md") name (string-append name ".md")))
+             (file (new-file (find-references-directory) filename)))
+        (if (exists? file)
+            (call-with-input-file (path-settings file char-encoding: 'UTF)
+              (lambda (port) (read-line port #f)))
+          #f))
+    #f))
+
+
+;;;
+;;;; Extraction
+;;;
+
+
+(definition public (extract-roots-from-text text)
+  (if (not text)
+      '()
+    (let ((lines (split-lines text))
+          (roots '())
+          (in-roots? #f))
+      (for-each
+        (lambda (line)
+          (let ((trimmed (trim-whitespace line)))
+            (cond ((starts-with? trimmed "## Roots & Repositories")
+                   (set! in-roots? #t))
+                  ((and in-roots? (starts-with? trimmed "## "))
+                   (set! in-roots? #f))
+                  ((and in-roots? (starts-with? trimmed "- **"))
+                   (let ((colon (string-search trimmed ":")))
+                     (when colon
+                       (let* ((name-part (subseq trimmed 4 colon))
+                              (clean-name (let ((end-stars (string-search name-part "**")))
+                                            (if end-stars
+                                                (trim-whitespace (subseq name-part 0 end-stars))
+                                              (trim-whitespace name-part)))))
+                         (unless (or (equal? clean-name "contexts") (equal? clean-name "references") (equal? clean-name "system"))
+                           (let* ((val-part (trim-whitespace (subseq trimmed (+ colon 1) (string-length trimmed))))
+                                  (tick1 (string-search val-part "`")))
+                             (if tick1
+                                 (let* ((after-tick1 (subseq val-part (+ tick1 1) (string-length val-part)))
+                                        (tick2 (string-search after-tick1 "`")))
+                                   (when tick2
+                                     (let ((path (subseq after-tick1 0 tick2)))
+                                       (set! roots (cons (cons clean-name (trim-whitespace path)) roots)))))
+                               (let* ((parts (split val-part #\space))
+                                      (path (if (pair? parts) (car parts) val-part)))
+                                 (set! roots (cons (cons clean-name (trim-whitespace path)) roots)))))))))))))
+        lines)
+      (reverse roots))))
+
+
+(definition (clean-context-token str)
+  (let* ((t (trim-whitespace str))
+         (no-prefix (cond ((starts-with? t "- ") (trim-whitespace (subseq t 2 (string-length t))))
+                          ((starts-with? t "* ") (trim-whitespace (subseq t 2 (string-length t))))
+                          (else t)))
+         (clean (let ((tick1 (string-search no-prefix "`")))
+                  (if tick1
+                      (let* ((rest (subseq no-prefix (+ tick1 1) (string-length no-prefix)))
+                             (tick2 (string-search rest "`")))
+                        (if tick2
+                            (subseq rest 0 tick2)
+                          no-prefix))
+                    (let ((colon (string-search no-prefix ":")))
+                      (if colon
+                          (trim-whitespace (subseq no-prefix 0 colon))
+                        no-prefix)))))
+         (token (trim-whitespace clean))
+         (base (cond ((ends-with? token ",") (trim-whitespace (subseq token 0 (- (string-length token) 1))))
+                     ((ends-with? token ";") (trim-whitespace (subseq token 0 (- (string-length token) 1))))
+                     (else token))))
+    (if (string-ends-with? base ".md")
+        base
+      (string-append base ".md"))))
+
+
+(definition public (extract-contexts-from-text text)
+  (if (not text)
+      '()
+    (let ((lines (split-lines text))
+          (contexts '())
+          (in-contexts-section? #f))
+      (for-each
+        (lambda (line)
+          (let* ((trimmed (trim-whitespace line))
+                 (raw-indent (let loop ((i 0))
+                               (if (and (< i (string-length line)) (char=? (string-ref line i) #\space))
+                                   (loop (+ i 1))
+                                 i))))
+            (cond ((starts-with? trimmed "## ")
+                   (set! in-contexts-section? #f))
+                  ((starts-with? trimmed "- **contexts**:")
+                   (set! in-contexts-section? #t)
+                   (let ((colon (string-search trimmed ":")))
+                     (when colon
+                       (let ((val (trim-whitespace (subseq trimmed (+ colon 1) (string-length trimmed)))))
+                         (when (and (> (string-length val) 0) (not (starts-with? val "/")))
+                           (let ((parts (split val ",")))
+                             (for-each
+                               (lambda (p)
+                                 (let ((name (clean-context-token p)))
+                                   (when (and (> (string-length name) 3) (not (member name contexts)))
+                                     (set! contexts (cons name contexts)))))
+                               parts)))))))
+                  ((and in-contexts-section? (starts-with? trimmed "- **"))
+                   (set! in-contexts-section? #f))
+                  ((and in-contexts-section? (>= raw-indent 2) (or (starts-with? trimmed "- ") (starts-with? trimmed "* ")))
+                   (let ((name (clean-context-token trimmed)))
+                     (when (and (> (string-length name) 3) (not (member name contexts)))
+                       (set! contexts (cons name contexts)))))
+                  ((and in-contexts-section? (not (starts-with? trimmed "-")) (not (starts-with? trimmed "*")) (> (string-length trimmed) 0))
+                   (set! in-contexts-section? #f)))))
+        lines)
+      (reverse contexts))))
+
+
+(definition (extract-named-list-from-text text prefix-header)
+  ;; prefix-header is e.g. "references" or "system"
+  (if (not text)
+      '()
+    (let ((lines (split-lines text))
+          (items '())
+          (in-section? #f)
+          (bold-header (string-append "- **" prefix-header "**:"))
+          (plain-header (string-append "- " prefix-header ":")))
+      (for-each
+        (lambda (line)
+          (let* ((trimmed (trim-whitespace line))
+                 (raw-indent (let loop ((i 0))
+                               (if (and (< i (string-length line)) (char=? (string-ref line i) #\space))
+                                   (loop (+ i 1))
+                                 i))))
+            (cond ((starts-with? trimmed "## ")
+                   (set! in-section? #f))
+                  ((or (starts-with? trimmed bold-header)
+                       (starts-with? trimmed plain-header))
+                   (set! in-section? #t)
+                   (let ((colon (string-search trimmed ":")))
+                     (when colon
+                       (let ((val (trim-whitespace (subseq trimmed (+ colon 1) (string-length trimmed)))))
+                         (when (and (> (string-length val) 0) (not (starts-with? val "/")))
+                           (let ((parts (split val ",")))
+                             (for-each
+                               (lambda (p)
+                                 (let ((name (clean-context-token p)))
+                                   (when (and (> (string-length name) 0) (not (member name items)))
+                                     (set! items (cons name items)))))
+                               parts)))))))
+                  ((and in-section? (starts-with? trimmed "- **"))
+                   (set! in-section? #f))
+                  ((and in-section? (>= raw-indent 2) (or (starts-with? trimmed "- ") (starts-with? trimmed "* ")))
+                   (let ((name (clean-context-token trimmed)))
+                     (when (and (> (string-length name) 0) (not (member name items)))
+                       (set! items (cons name items)))))
+                  ((and in-section? (not (starts-with? trimmed "-")) (not (starts-with? trimmed "*")) (> (string-length trimmed) 0))
+                   (set! in-section? #f)))))
+        lines)
+      (reverse items))))
+
+
+(definition public (extract-references-from-text text)
+  (extract-named-list-from-text text "references"))
+
+
+(definition public (extract-system-from-text text)
+  (extract-named-list-from-text text "system"))
+
+
+;;;
+;;;; Resolution
+;;;
+
+
+(definition public (resolve-all-contexts initial-names)
+  (let ((names (cond ((not initial-names) '())
+                     ((string? initial-names) (list initial-names))
+                     ((list? initial-names) initial-names)
+                     (else '())))
+        (resolved-contexts '())
+        (resolved-references '())
+        (aggregated-roots '())
+        (system-references '())
+        (visited-contexts '())
+        (visited-refs '()))
+    (letrec ((visit-context
+               (lambda (raw-name)
+                 (let* ((cname (if (string-ends-with? raw-name ".md") raw-name (string-append raw-name ".md"))))
+                   (unless (member cname visited-contexts)
+                     (set! visited-contexts (cons cname visited-contexts))
+                     (let ((content (get-context-content cname)))
+                       (when content
+                         (let ((dep-ctxs (extract-contexts-from-text content))
+                               (dep-refs (extract-references-from-text content))
+                               (dep-sys (extract-system-from-text content))
+                               (roots (extract-roots-from-text content)))
+                           (for-each visit-context dep-ctxs)
+                           (for-each visit-reference dep-refs)
+                           (for-each visit-system dep-sys)
+                           (for-each
+                             (lambda (r)
+                               (unless (assoc (car r) aggregated-roots)
+                                 (set! aggregated-roots (cons r aggregated-roots))))
+                             roots)
+                           (set! resolved-contexts (cons (cons cname content) resolved-contexts)))))))))
+             (visit-reference
+               (lambda (raw-ref)
+                 (let* ((rname (if (string-ends-with? raw-ref ".md") raw-ref (string-append raw-ref ".md"))))
+                   (unless (member rname visited-refs)
+                     (set! visited-refs (cons rname visited-refs))
+                     (let ((content (get-reference-content rname)))
+                       (when content
+                         (let ((dep-refs (extract-references-from-text content)))
+                           (for-each visit-reference dep-refs))
+                         (set! resolved-references (cons (cons rname content) resolved-references))))))))
+             (visit-system
+               (lambda (sys)
+                 (let ((sname (if (string-ends-with? sys ".md") sys (string-append sys ".md"))))
+                   (unless (member sname system-references)
+                     (set! system-references (cons sname system-references))
+                     (let ((content (get-reference-content sname)))
+                       (when content
+                         (let ((dep-refs (extract-references-from-text content))
+                               (dep-sys (extract-system-from-text content)))
+                           (for-each visit-reference dep-refs)
+                           (for-each visit-system dep-sys)))))))))
+      (for-each visit-context names)
+      (values (reverse resolved-contexts)
+              (reverse resolved-references)
+              (reverse aggregated-roots)
+              (reverse system-references)))))
+
+
+(definition public (build-contexts-system-prompt initial-names (base-prompt #f))
+  (receive (resolved-contexts resolved-references aggregated-roots system-references)
+           (resolve-all-contexts initial-names)
+    (let ((parts '()))
+      (if (pair? system-references)
+          (for-each
+            (lambda (sname)
+              (let ((content (get-reference-content sname)))
+                (when content
+                  (set! parts (cons content parts)))))
+            system-references)
+        (when base-prompt
+          (set! parts (cons base-prompt parts))))
+      (when (pair? resolved-references)
+        (for-each
+          (lambda (pair)
+            (set! parts (cons (format "=== FOUNDATION REFERENCE: {a} ===\n{a}\n=================================" (car pair) (cdr pair)) parts)))
+          resolved-references))
+      (when (pair? resolved-contexts)
+        (for-each
+          (lambda (pair)
+            (set! parts (cons (format "=== ATTACHED LIVING CONTEXT: {a} ===\n{a}\n====================================" (car pair) (cdr pair)) parts)))
+          resolved-contexts))
+      (if (null? parts)
+          (or base-prompt "")
+        (join (reverse parts) "\n\n")))))
+
+
+(definition public registered-roots-override
+  (make-parameter #f))
+
+
+(definition public (get-registered-roots (context-name #f))
+  (or (registered-roots-override)
+      (if (not context-name)
+          '()
+        (receive (resolved-contexts resolved-references aggregated-roots system-references)
+                 (resolve-all-contexts context-name)
+          aggregated-roots))))
+
+
+;;;
+;;;; System Prompts & Agent Profiles
+;;;
+
+
+(definition (read-base-reference-prompt)
+  (let ((file {File Home ".yoda" "references" "base.md"}))
+    (if (exists? file)
+        (call-with-input-file (path-settings file char-encoding: 'UTF)
+          (lambda (port) (read-line port #f)))
+      #f)))
+
+
+(definition public (format-search-roots-protocol)
+  (let ((lines
+          (map (lambda (root)
+                 (let ((p (parse root)))
+                   (format "- {a}{%}" p)))
+               *search-roots*)))
+    (string-append
+      "Workspace search roots:\n"
+      (apply string-append lines))))
+
+
+(definition public (coding-agent-system-prompt)
+  (let ((base (or (read-base-reference-prompt) ""))
+        (roots (format-search-roots-protocol)))
+    (if (equal? base "")
+        roots
+      (string-append base "\n\n" roots))))
+
+
+(definition *agent-profiles*
+  '())
+
+
+(definition public (register-agent-profile name prompt)
+  (set! *agent-profiles* (cons (cons name prompt) *agent-profiles*)))
+
+
+(definition public (get-agent-system-prompt (profile 'coder))
+  (cond ((assq profile *agent-profiles*)
+         => cdr)
+        (else
+         (coding-agent-system-prompt))))
+
+
+(definition public (default-agent-system-prompt)
+  (coding-agent-system-prompt))
+
+)

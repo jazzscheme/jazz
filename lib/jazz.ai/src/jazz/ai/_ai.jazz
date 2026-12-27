@@ -39,10 +39,12 @@
 
 
 (export (jazz.ai.context)
+        (jazz.ai.schema)
         (jazz.ai.settings)
         (jazz.ai.tools))
 
 (import (jazz.ai.context)
+        (jazz.ai.schema)
         (jazz.ai.settings)
         (jazz.ai.tools)
         (base64)
@@ -92,129 +94,6 @@
         (payload (generate-payload)))
     (let ((data (json->string payload)))
       (gemini-id (call-gemini gemini-api-key model headers (list "--data" data) interactions-url)))))
-
-
-(definition (gemini-string-param desc)
-  (list->table (list (cons "type" "string") (cons "description" desc))))
-
-
-(definition (gemini-bool-param desc)
-  (list->table (list (cons "type" "boolean") (cons "description" desc))))
-
-
-(definition (gemini-int-param desc)
-  (list->table (list (cons "type" "integer") (cons "description" desc))))
-
-
-(definition (gemini-function name description (properties '()) (required '()))
-  (let ((fields (list (cons "type" "function")
-                      (cons "name" name)
-                      (cons "description" description))))
-    (if (and (null? properties) (null? required))
-        (list->table fields)
-      (let ((param-fields (list (cons "type" "object")
-                                (cons "properties" (list->table properties)))))
-        (when (pair? required)
-          (set! param-fields (cons (cons "required" required) param-fields)))
-        (list->table (cons (cons "parameters" (list->table param-fields))
-                           fields))))))
-
-
-(definition public (gemini-agent-tools)
-  (list
-    (gemini-function "grep"
-                     "Search file contents with a regular expression across workspace roots."
-                     (list (cons "pattern" (gemini-string-param "Regular expression to search for"))
-                           (cons "dir" (gemini-string-param "Optional subdirectory to limit the search")))
-                     '("pattern"))
-    (gemini-function "read"
-                     "Read a file with 1-based line numbers. Use offset and limit for a slice. Negative offset reads relative to the end (e.g. -50 reads the last 50 lines)."
-                     (list (cons "path" (gemini-string-param "File path"))
-                           (cons "offset" (gemini-int-param "Optional 1-based start line (or negative to count backwards from end)"))
-                           (cons "limit" (gemini-int-param "Optional number of lines to read")))
-                     '("path"))
-    (gemini-function "replace"
-                     "Replace a unique string in an existing file. old_string must match exactly, including indentation."
-                     (list (cons "path" (gemini-string-param "File path"))
-                           (cons "old_string" (gemini-string-param "Exact unique snippet to replace"))
-                           (cons "new_string" (gemini-string-param "Replacement text"))
-                           (cons "replace_all" (gemini-bool-param "If true, replace every occurrence")))
-                     '("path" "old_string" "new_string"))
-    (gemini-function "write"
-                     "Create or overwrite a file. Prefer replace for existing files."
-                     (list (cons "path" (gemini-string-param "File path"))
-                           (cons "content" (gemini-string-param "Full file contents")))
-                     '("path" "content"))
-    (gemini-function "move_file"
-                     "Move or rename a file from source path to destination path. Creates destination parent directories if needed."
-                     (list (cons "source" (gemini-string-param "Source file path"))
-                           (cons "destination" (gemini-string-param "Destination file path")))
-                     '("source" "destination"))
-    (gemini-function "delete_file"
-                     "Delete an existing file."
-                     (list (cons "path" (gemini-string-param "File path to delete")))
-                     '("path"))
-    (gemini-function "run_test"
-                     "Run a JazzScheme product test or a .jazz test script synchronously to completion and return its output. target is required."
-                     (list (cons "target" (gemini-string-param "Product name such as ai or agent, or a .jazz file path such as experiments/actions/hello.jazz")))
-                     '("target"))
-    (gemini-function "debug_process"
-                     "Debug a JazzScheme product or .jazz script asynchronously as a live debuggee attached to the debugger at port 55000 (or specified port)."
-                     (list (cons "target" (gemini-string-param "Product name such as yoda, or a .jazz file path"))
-                           (cons "port" (gemini-int-param "Optional debugger port (defaults to 55000)")))
-                     '("target"))
-    (gemini-function "locate"
-                     "Find files by glob basename, for example *hello.jazz or *test*.jazz."
-                     (list (cons "pattern" (gemini-string-param "Glob pattern"))
-                           (cons "dir" (gemini-string-param "Optional subdirectory to limit the search")))
-                     '("pattern"))
-    (gemini-function "list_directory"
-                     "List the immediate children of a directory. Use a real path such as experiments, not '.'."
-                     (list (cons "path" (gemini-string-param "Directory path")))
-                     '("path"))
-    (gemini-function "git"
-                     "Run a git command in a repository directory. args is required (string or list of arguments like 'log -n 5' or 'diff'). dir is required (repository directory path)."
-                     (list (cons "args" (gemini-string-param "Git arguments (e.g. 'status', 'log -n 5', 'diff')"))
-                           (cons "dir" (gemini-string-param "Repository directory path")))
-                     '("args" "dir"))
-    (gemini-function "search_definitions"
-                     "Search definition names in the JazzScheme catalog using an Alex Shinn irregex pattern. Use only for JazzScheme/Lisp code."
-                     (list (cons "pattern" (gemini-string-param "Alex Shinn irregex pattern to search definition names")))
-                     '("pattern"))
-    (gemini-function "search_references"
-                     "Search reference occurrences in the JazzScheme catalog using an Alex Shinn irregex pattern. Use only for JazzScheme/Lisp code."
-                     (list (cons "pattern" (gemini-string-param "Alex Shinn irregex pattern to search reference occurrences")))
-                     '("pattern"))
-    (gemini-function "gsc"
-                     "Invoke the Gambit Scheme Compiler (gsc) to compile, test expressions, inspect expansions, or check generated C code."
-                     (list (cons "args" (gemini-string-param "gsc command line arguments (e.g. \"-c foo.scm\" or \"-e \\\"(pp 123)\\\"\")"))
-                           (cons "dir" (gemini-string-param "Optional working directory path")))
-                     '("args"))
-    (gemini-function "debug_processes"
-                     "List all active debuggee processes currently attached to the debugger, including thread counts and any stopped threads (with crash/breakpoint reasons)."
-                     '()
-                     '())
-    (gemini-function "debug_stack"
-                     "Inspect the call stack of a stopped thread in a debuggee process."
-                     (list (cons "process" (gemini-string-param "Process title (e.g. \"yoda.lab\")"))
-                           (cons "thread" (gemini-string-param "Thread name (e.g. \"primordial\")"))
-                           (cons "start_frame" (gemini-int-param "0-based start frame index"))
-                           (cons "frame_count" (gemini-int-param "Number of frames to return"))
-                           (cons "include_variables" (gemini-bool-param "Whether to include local variables for each frame")))
-                     '("process" "thread" "start_frame" "frame_count" "include_variables"))
-    (gemini-function "debug_quit"
-                     "Terminate and quit a running debuggee process."
-                     (list (cons "process" (gemini-string-param "Process title (e.g. \"yoda.lab\")")))
-                     '("process"))
-    (gemini-function "debug_evaluate"
-                     "Evaluate a JazzScheme expression or definition in an active debuggee process (equivalent to Jedi's Ctrl-Enter). Note: In Jazz syntax, top-level evaluation requires a container. When evaluating definitions or code extracted from a source file, include its enclosing (module ...) and (class ...) wrappers. For standalone expressions or ad-hoc queries like (+ 1 2), wrap them in an anonymous script container: (script jazz (+ 1 2)) or (script jazz (import (jazz.io)) ...)."
-                     (list (cons "process" (gemini-string-param "Process title (e.g. \"yoda.lab\") or cookie"))
-                           (cons "code" (gemini-string-param "The complete code string to evaluate. Must be wrapped in a container: (script jazz ...) for ad-hoc expressions, or enclosing (module ...)/(class ...) wrappers when evaluating code from a source file"))
-                           (cons "container" (gemini-string-param "Source file path container for error reporting (e.g. \"/path/to/file.jazz\")"))
-                           (cons "line" (gemini-int-param "0-based start line number"))
-                           (cons "col" (gemini-int-param "0-based start column number"))
-                           (cons "syntax" (gemini-string-param "Optional syntax dialect (defaults to \"jazz\")")))
-                     '("process" "code" "container"))))
 
 
 (definition public (gemini-generate prompt

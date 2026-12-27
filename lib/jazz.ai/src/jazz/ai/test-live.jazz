@@ -1,0 +1,257 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;; AI Test Live
+;;;
+;;;  The contents of this file are subject to the Mozilla Public License Version
+;;;  1.1 (the "License"); you may not use this file except in compliance with
+;;;  the License. You may obtain a copy of the License at
+;;;  http://www.mozilla.org/MPL/
+;;;
+;;;  Software distributed under the License is distributed on an "AS IS" basis,
+;;;  WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
+;;;  for the specific language governing rights and limitations under the
+;;;  License.
+;;;
+;;;  The Original Code is JazzScheme.
+;;;
+;;;  The Initial Developer of the Original Code is Guillaume Cartier.
+;;;  Portions created by the Initial Developer are Copyright (C) 1996-2018
+;;;  the Initial Developer. All Rights Reserved.
+;;;
+;;;  Contributor(s):
+;;;
+;;;  Alternatively, the contents of this file may be used under the terms of
+;;;  the GNU General Public License Version 2 or later (the "GPL"), in which
+;;;  case the provisions of the GPL are applicable instead of those above. If
+;;;  you wish to allow use of your version of this file only under the terms of
+;;;  the GPL, and not to allow others to use your version of this file under the
+;;;  terms of the MPL, indicate your decision by deleting the provisions above
+;;;  and replace them with the notice and other provisions required by the GPL.
+;;;  If you do not delete the provisions above, a recipient may use your version
+;;;  of this file under the terms of any one of the MPL or the GPL.
+;;;
+;;;  See www.jazzscheme.org for details.
+
+
+(module jazz.ai.test-live jazz
+
+
+(import (jazz.ai)
+        (jazz.io)
+        (jazz.json)
+        (jazz.platform))
+
+
+(initialize-aliases)
+
+
+(display "Running jazz.ai live tests...\n")
+(force-output (current-output-port))
+
+;; Test 9: Live autonomous ReAct loop query
+(display "Testing live autonomous ReAct loop query with gemini-agent-query...\n")
+(force-output (current-output-port))
+(let ((recorded-ids '()))
+  (receive (answer final-resp-id history)
+      (gemini-agent-query
+        "What is the exact string value of default-model defined in jazz.ai? Search for it and tell me."
+        max-turns: 5
+        on-id:
+        (lambda (id)
+          (set! recorded-ids (cons id recorded-ids)))
+        on-status:
+        (lambda (st)
+          (display (string-append "  " st "\n"))
+          (force-output (current-output-port)))
+        on-thought:
+        (lambda (th)
+          (display (string-append "  Agent Thought: " th "\n"))
+          (force-output (current-output-port)))
+        on-action:
+        (lambda (ac)
+          (display (string-append "  Agent Tool Call: " (table-ref ac "action" "?") "\n"))
+          (force-output (current-output-port)))
+        on-observation:
+        (lambda (item output)
+          (display (string-append "  Agent Observation (" (format "{a}" (car item)) "):\n"))
+          (display output)
+          (newline)
+          (force-output (current-output-port)))
+        on-tokens:
+        (lambda (tokens (prompt-toks #f) (cached-toks #f) (output-toks #f) (cost #f))
+          (display (string-append "  Agent Tokens: " (format "{a}" tokens)
+                                  " prompt: " (format "{a}" prompt-toks)
+                                  " cached: " (format "{a}" cached-toks)
+                                  " output: " (format "{a}" output-toks)
+                                  " cost: " (format "{a}" cost) "\n"))
+          (force-output (current-output-port))))
+    (assert (string? answer))
+    (assert (string-search answer "gemini-3.8-flash"))
+    (assert (string? final-resp-id))
+    (assert (pair? recorded-ids))
+    (assert (string? (car recorded-ids)))
+    (display "  Agent Final Answer:\n")
+    (display answer)
+    (newline)
+    (display "  [PASS] Live ReAct loop query and on-id tracking\n")
+    (force-output (current-output-port))))
+
+;; Test 10: gemini-run-process and structured RUN_TEST action
+(display "Testing gemini-run-process on 'agent'...\n")
+(force-output (current-output-port))
+(receive (output status failed?) (gemini-run-process 'agent)
+  (assert (= status 0))
+  (assert (not failed?))
+  (assert (string-search output "All jazz.agent tests passed successfully!"))
+  (display "  [PASS] gemini-run-process 'agent'\n"))
+
+(let* ((action-table (list (list->table (list (cons "action" "run_test") (cons "product" "agent")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'run_test))
+    (assert (string-search (caddr r) "All jazz.agent tests passed successfully!")))
+  (display "  [PASS] gemini-run-actions with RUN_TEST\n"))
+
+;; Test 10a: missing run_test target is a loud error
+(let ((failed? #f))
+  (with-exception-catcher
+    (lambda (exc)
+      (set! failed? #t))
+    (lambda ()
+      (gemini-run-actions (list (list->table (list (cons "action" "run_test")
+                                                   (cons "test_name" "")))))))
+  (assert failed?)
+  (display "  [PASS] gemini-run-actions missing run_test target fails loud\n"))
+
+;; Test 10b: gemini-run-process executing a script file directly
+(let ((temp-script (get-temporary-file extension: "jazz")))
+  (gemini-write-file temp-script "(display \"Hello from JazzScheme!\\n\")\n")
+  (receive (out stat fail?) (gemini-run-process (parse temp-script))
+    (assert (= stat 0))
+    (assert (not fail?))
+    (assert (string-search out "Hello from JazzScheme!"))
+    (display "  [PASS] gemini-run-process with direct script file\n"))
+  (delete temp-script))
+
+;; Test 10c: search_definitions action
+(let ((results (gemini-run-actions (list (list->table (list (cons "action" "search_definitions")
+                                                            (cons "pattern" "ai-search-definitions")))))))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'search_definitions))
+    (assert (string? (caddr r))))
+  (display "  [PASS] gemini-run-actions with search_definitions\n"))
+
+;; Test 10d: search_references action
+(let ((results (gemini-run-actions (list (list->table (list (cons "action" "search_references")
+                                                            (cons "pattern" "ai-search-references")))))))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'search_references))
+    (assert (string? (caddr r))))
+   (display "  [PASS] gemini-run-actions with search_references\n"))
+
+;; Test 10e: gsc tool action
+(let ((results (gemini-run-actions (list (list->table (list (cons "action" "gsc")
+                                                            (cons "args" "-e \"(display (+ 40 2)) (newline)\"")))))))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'gsc))
+    (assert (string-search (caddr r) "42")))
+  (display "  [PASS] gemini-run-actions with gsc\n"))
+
+;; Test 10f: debug_processes action
+(let ((results (gemini-run-actions (list (list->table (list (cons "action" "debug_processes")))))))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_processes))
+    (assert (string? (caddr r))))
+  (display "  [PASS] gemini-run-actions with debug_processes\n"))
+
+;; Test 10g: run_test and debug_process actions
+(let* ((action-table (list (list->table (list (cons "action" "run_test") (cons "target" "yoda.lab")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'run_test))
+    (assert (string-search (caddr r) "All yoda.lab tests passed successfully!")))
+  (display "  [PASS] gemini-run-actions with run_test\n"))
+
+(let* ((action-table (list (list->table (list (cons "action" "debug_process") (cons "target" "yoda.lab")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_process))
+    (assert (string-search (caddr r) "Spawned debuggee 'yoda.lab' attached to debugger at localhost:")))
+  (display "  [PASS] gemini-run-actions with debug_process\n"))
+
+;; Test 10h: debug_stack action
+(let* ((action-table (list (list->table (list (cons "action" "debug_stack")
+                                             (cons "process" "non-existent")
+                                             (cons "thread" "none")
+                                             (cons "start_frame" 0)
+                                             (cons "frame_count" 5)
+                                             (cons "include_variables" #t)))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_stack))
+    (assert (string? (caddr r))))
+  (display "  [PASS] gemini-run-actions with debug_stack\n"))
+
+;; Test 10i: debug_quit action
+(let* ((action-table (list (list->table (list (cons "action" "debug_quit")
+                                             (cons "process" "non-existent")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_quit))
+    (assert (string-search (caddr r) "not found")))
+  (let* ((action-table-jedi (list (list->table (list (cons "action" "debug_quit")
+                                                     (cons "process" "Jedi")))))
+         (results-jedi (gemini-run-actions action-table-jedi)))
+    (assert (equal? (caddr (car results-jedi)) "Refusing to quit Jedi IDE process.")))
+  (display "  [PASS] gemini-run-actions with debug_quit\n"))
+
+;; Test 10j: debug_evaluate action
+(let* ((action-table (list (list->table (list (cons "action" "debug_evaluate")
+                                             (cons "process" "non-existent")
+                                             (cons "code" "(+ 1 1)")
+                                             (cons "container" "/tmp/test.jazz")
+                                             (cons "line" 0)
+                                             (cons "col" 0)
+                                             (cons "syntax" "jazz")))))
+       (results (gemini-run-actions action-table)))
+  (assert (= (length results) 1))
+  (let ((r (car results)))
+    (assert (eq? (car r) 'debug_evaluate))
+    (assert (string-search (caddr r) "not found")))
+  (display "  [PASS] gemini-run-actions with debug_evaluate\n"))
+
+;; Test 11: Base agent system prompt loaded from ~/.yoda/references/base.md
+(let ((coder-prompt (get-agent-system-prompt 'coder)))
+  (assert (string? coder-prompt))
+  (assert (string-search coder-prompt "Principal Software Engineer"))
+  (assert (string-search coder-prompt "Test-Driven Self-Correction Loop"))
+  (assert (string-search coder-prompt "Workspace search roots:"))
+  ;; Custom registered profile
+  (register-agent-profile 'reviewer "You are a Code Reviewer.")
+  (assert (equal? (get-agent-system-prompt 'reviewer) "You are a Code Reviewer."))
+  (display "  [PASS] Base system prompt and registered profile\n"))
+
+;; Test 12: gemini-agent-query cancellation
+(let ((error-raised? #f))
+  (with-exception-catcher
+    (lambda (exc)
+      (set! error-raised? #t))
+    (lambda ()
+      (gemini-agent-query
+        "Please read every file in the repository."
+        cancelled?: (lambda () #t))))
+  (assert error-raised?)
+  (display "  [PASS] gemini-agent-query cancelled successfully\n"))
+
+)

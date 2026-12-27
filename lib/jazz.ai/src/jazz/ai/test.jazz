@@ -274,20 +274,21 @@
   (display "  [PASS] gemini-parse-prompt-interleaved with missing and interleaved parts\n"))
 
 ;; Test 8e: gemini token usage extraction and cost estimation
-(let ((metadata (list->table
-                  (list (cons "promptTokenCount" 40000)
-                        (cons "cachedContentTokenCount" 30000)
-                        (cons "candidatesTokenCount" 2000)
-                        (cons "totalTokenCount" 42000)))))
-  (assert (= (gemini-prompt-tokens metadata) 40000))
-  (assert (= (gemini-cached-tokens metadata) 30000))
-  (assert (= (gemini-output-tokens metadata) 2000))
-  (assert (= (gemini-tokens metadata) 42000))
+(let* ((usage (list->table
+                (list (cons "promptTokenCount" 40000)
+                      (cons "cachedContentTokenCount" 30000)
+                      (cons "candidatesTokenCount" 2000)
+                      (cons "totalTokenCount" 42000))))
+       (reply (list->table (list (cons "usageMetadata" usage)))))
+  (assert (= (gemini-prompt-tokens reply) 40000))
+  (assert (= (gemini-cached-tokens reply) 30000))
+  (assert (= (gemini-output-tokens reply) 2000))
+  (assert (= (gemini-tokens reply) 42000))
   ;; 10k uncached prompt @ $0.10/M = $0.001
   ;; 30k cached prompt @ $0.025/M = $0.00075
   ;; 2k output @ $0.40/M = $0.0008
   ;; total = $0.00255
-  (let ((cost (gemini-estimate-cost 40000 2000 cached: 30000)))
+  (let ((cost (gemini-estimate-cost 40000 30000 2000)))
     (assert (> cost 0.0025))
     (assert (< cost 0.0026)))
   (display "  [PASS] gemini token usage and cost estimation\n"))
@@ -473,18 +474,16 @@
     (assert (string-search (caddr r) "not found")))
   (display "  [PASS] gemini-run-actions with debug_evaluate\n"))
 
-;; Test 11: Modular agent profiles and system prompts
-(let ((coder-prompt (get-agent-system-prompt 'coder))
-      (asst-prompt (get-agent-system-prompt 'assistant)))
+;; Test 11: Base agent system prompt loaded from ~/.yoda/references/base.md
+(let ((coder-prompt (get-agent-system-prompt 'coder)))
   (assert (string? coder-prompt))
   (assert (string-search coder-prompt "Principal Software Engineer"))
   (assert (string-search coder-prompt "Test-Driven Self-Correction Loop"))
-  (assert (string? asst-prompt))
-  (assert (string-search asst-prompt "expert guide for JazzScheme"))
+  (assert (string-search coder-prompt "Workspace search roots:"))
   ;; Custom registered profile
   (register-agent-profile 'reviewer "You are a Code Reviewer.")
   (assert (equal? (get-agent-system-prompt 'reviewer) "You are a Code Reviewer."))
-  (display "  [PASS] Modular agent profiles and system prompts\n"))
+  (display "  [PASS] Base system prompt and registered profile\n"))
 
 ;; Test 12: gemini-agent-query cancellation
 (let ((error-raised? #f))

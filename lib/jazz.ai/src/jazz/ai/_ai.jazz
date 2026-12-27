@@ -699,18 +699,21 @@
 
 (definition public (gemini-file->image-part file)
   (let* ((target (if (is? file File) file (new File (tokenise-filename (format "{a}" file)))))
-         (ext (or (get-extension target) "png"))
-         (mime (cond ((member? ext '("jpg" "jpeg") test: extension=?) "image/jpeg")
+         (ext (or (get-extension target) ""))
+         (mime (cond ((extension=? ext "png") "image/png")
+                     ((member? ext '("jpg" "jpeg") test: extension=?) "image/jpeg")
                      ((extension=? ext "webp") "image/webp")
                      ((extension=? ext "gif") "image/gif")
-                     (else "image/png")))
-         (u8vec (and (exists? target) (load-binary target)))
-         (b64 (and u8vec (> (u8vector-length u8vec) 0) (u8vector->base64-string u8vec))))
-    (if b64
-        (list->table
-          (list (cons "type" "image")
-                (cons "mime_type" mime)
-                (cons "data" b64)))
+                     (else #f))))
+    (if (and mime (exists? target))
+        (let* ((u8vec (load-binary target))
+               (b64 (and u8vec (> (u8vector-length u8vec) 0) (u8vector->base64-string u8vec))))
+          (if b64
+              (list->table
+                (list (cons "type" "image")
+                      (cons "mime_type" mime)
+                      (cons "data" b64)))
+            #f))
       #f)))
 
 

@@ -131,14 +131,14 @@
 (assert (not (parse-done-command "hello")))
 (assert (equal? (format-task-status 0) ""))
 (assert (equal? (format-task-status #f) ""))
-(assert (equal? (format-task-status 850) "Task (850 tok)"))
-(assert (equal? (format-task-status 2000) "Task (2k tok)"))
-(assert (equal? (format-task-status 142000) "Task (142k tok)"))
-(assert (equal? (format-task-status 142490) "Task (142k tok)"))
-(assert (equal? (format-task-status 142510) "Task (143k tok)"))
-(assert (equal? (format-task-status 200000) "Task (200k tok)"))
-(assert (equal? (format-task-status 50000 cached: 25000 cost: 0.0035) "Task (50k tok - 50% cached - $0.0035)"))
-(assert (equal? (format-task-status 850 cost: 0.00005) "Task (850 tok - <$0.0001)"))
+(assert (equal? (format-task-status 850) "Task (850 tokens)"))
+(assert (equal? (format-task-status 2000) "Task (2k tokens)"))
+(assert (equal? (format-task-status 142000) "Task (142k tokens)"))
+(assert (equal? (format-task-status 142490) "Task (142k tokens)"))
+(assert (equal? (format-task-status 142510) "Task (143k tokens)"))
+(assert (equal? (format-task-status 200000) "Task (200k tokens)"))
+(assert (equal? (format-task-status 50000 cached: 25000 cost: 0.0035) "Task (50k tokens - 50% cached - $0.0035)"))
+(assert (equal? (format-task-status 850 cost: 0.00005) "Task (850 tokens - <$0.0001)"))
 (display "  [PASS] parse-done-command and format-task-status\n")
 
 ;; Test 8: parse-compact-command, format-compact-prompt and format-compact-card
@@ -194,6 +194,199 @@
   (assert (pair? roots))
   (assert (pair? system-refs))
   (display "  [PASS] context DAG and reference resolution\n"))
+
+;; Test 11: Task and Goal States and Transitions
+(assert (valid-task-state? 'idle))
+(assert (valid-task-state? 'running))
+(assert (not (valid-task-state? 'bogus)))
+
+(assert (valid-goal-state? 'pending))
+(assert (valid-goal-state? 'completed))
+(assert (not (valid-goal-state? 'bogus)))
+
+;; Task transitions
+(assert (valid-task-transition? 'idle 'running))
+(assert (valid-task-transition? 'running 'completed))
+(assert (valid-task-transition? 'running 'paused))
+(assert (not (valid-task-transition? 'idle 'completed)))
+(assert (not (valid-task-transition? 'completed 'running)))
+
+;; Goal transitions
+(assert (valid-goal-transition? 'pending 'active))
+(assert (valid-goal-transition? 'active 'completed))
+(assert (valid-goal-transition? 'active 'paused))
+(assert (valid-goal-transition? 'paused 'active))
+(assert (not (valid-goal-transition? 'pending 'completed)))
+(assert (not (valid-goal-transition? 'completed 'active)))
+(display "  [PASS] task and goal state transitions\n")
+
+;; Test 12: Goal Record and Receipt Structure
+(let* ((receipt (make-goal-receipt "Added unit tests" "abc1234" '("test.jazz") "passed"))
+       (goal (make-goal "goal_1" "Implement Data Models" "Define structs" 'pending '("dep_0") #f)))
+  (assert (equal? (goal-receipt-summary receipt) "Added unit tests"))
+  (assert (equal? (goal-receipt-commit-hash receipt) "abc1234"))
+  (assert (equal? (goal-receipt-files-changed receipt) '("test.jazz")))
+  (assert (equal? (goal-receipt-verification receipt) "passed"))
+  (assert (equal? (goal-id goal) "goal_1"))
+  (assert (equal? (goal-title goal) "Implement Data Models"))
+  (assert (eq? (goal-state goal) 'pending))
+  (let ((active-goal (goal-set-state goal 'active)))
+    (assert (eq? (goal-state active-goal) 'active))
+    (let* ((completed-goal (goal-set-state active-goal 'completed))
+           (final-goal (goal-set-receipt completed-goal receipt)))
+      (assert (eq? (goal-state final-goal) 'completed))
+      (assert (equal? (goal-receipt final-goal) receipt))))
+  (display "  [PASS] goal record and receipt lifecycle\n"))
+
+;; Test 13: Task Container and Goal Stack Operations
+(let* ((task (make-task "task_42" "Upgrade Agent Execution Engine" 'idle))
+       (g1 (make-goal "g1" "Sub-goal 1" "First goal" 'pending))
+       (g2 (make-goal "g2" "Sub-goal 2" "Second goal" 'pending)))
+  (assert (equal? (task-id task) "task_42"))
+  (assert (equal? (task-mission task) "Upgrade Agent Execution Engine"))
+  (assert (eq? (task-state task) 'idle))
+  (assert (not (task-active-goal task)))
+  
+  ;; Start task
+  (let ((running-task (task-set-state task 'running)))
+    (assert (eq? (task-state running-task) 'running))
+    
+    ;; Push g1 onto stack -> g1 becomes active
+    (let ((task-with-g1 (task-push-goal running-task g1)))
+      (assert (= (length (task-stack task-with-g1)) 1))
+      (assert (equal? (goal-id (task-active-goal task-with-g1)) "g1"))
+      (assert (eq? (goal-state (task-active-goal task-with-g1)) 'active))
+      
+      ;; Dynamically push sub-goal g2 as prerequisite -> g1 paused, g2 active on top
+      (let ((task-with-g2 (task-push-goal task-with-g1 g2)))
+        (assert (= (length (task-stack task-with-g2)) 2))
+        (assert (equal? (goal-id (task-active-goal task-with-g2)) "g2"))
+        (assert (eq? (goal-state (task-active-goal task-with-g2)) 'active))
+        ;; Verify g1 underneath was paused
+        (let ((under-goal (cadr (task-stack task-with-g2))))
+          (assert (eq? (goal-state under-goal) 'paused)))
+        
+        ;; Complete g2 -> pops g2 into completed-goals and auto-resumes g1 to active
+        (let* ((r2 (make-goal-receipt "G2 finished" "hash2" '() "passed"))
+               (task-after-g2 (task-complete-active-goal task-with-g2 r2)))
+          (assert (= (length (task-stack task-after-g2)) 1))
+          (assert (= (length (task-completed-goals task-after-g2)) 1))
+          (assert (equal? (goal-id (task-active-goal task-after-g2)) "g1"))
+          (assert (eq? (goal-state (task-active-goal task-after-g2)) 'active))
+          
+          ;; Complete g1 -> stack is now empty
+          (let* ((r1 (make-goal-receipt "G1 finished" "hash1" '() "passed"))
+                 (task-finished (task-complete-active-goal task-after-g2 r1)))
+            (assert (null? (task-stack task-finished)))
+            (assert (= (length (task-completed-goals task-finished)) 2))
+            (assert (not (task-active-goal task-finished)))
+            (display "  [PASS] task and goal stack operations (push, pause, complete, resume)\n")))))))
+
+;; Test 14: Task Prompt Header & Compact Receipts Formatting
+(let* ((task (make-task "task_99" "Refactor Architecture Engine" 'running))
+       (g1 (make-goal "g1" "Setup Base Models" "" 'pending))
+       (g2 (make-goal "g2" "Write Tests" "" 'pending))
+       (task1 (task-push-goal task g1))
+       (r1 (make-goal-receipt "Defined records and transitions" "f4c9a2" '("test.jazz") "passed"))
+       (task2 (task-complete-active-goal task1 r1))
+       (task3 (task-push-goal task2 g2)))
+  (let ((header (format-task-prompt-header task3)))
+    (assert (search header "Task: \"Refactor Architecture Engine\""))
+    (assert (search header "Completed Goals:"))
+    (assert (search header "[f4c9a2] Setup Base Models: Defined records and transitions"))
+    (assert (search header "Active Goal: Write Tests"))
+    (display "  [PASS] task prompt header and compact receipts formatting\n")))
+
+;; Test 15: Extract Goals and Completed Goals from LLM response text
+(let* ((response-text "I will break this down into three baby steps:\nGoal 1: Build Data Models\n  Some description\nGoal 2: Goal Stack Loop\nGoal 3: Wire Console UX\nLet's get started.")
+       (goals (extract-goals-from-text response-text)))
+  (assert (= (length goals) 3))
+  (assert (equal? (goal-id (car goals)) "goal_1"))
+  (assert (equal? (goal-title (car goals)) "1: Build Data Models"))
+  (assert (equal? (goal-title (cadr goals)) "2: Goal Stack Loop"))
+  (assert (equal? (goal-title (caddr goals)) "3: Wire Console UX"))
+  (assert (eq? (goal-state (car goals)) 'pending))
+  (let ((completed (extract-completed-goals-from-text "[COMPLETED-GOAL] Built Data Models\nGoal 2: Verified stack loop")))
+    (assert (= (length completed) 2))
+    (assert (equal? (car completed) "Built Data Models"))
+    (assert (equal? (cadr completed) "2: Verified stack loop")))
+  (display "  [PASS] extract goals from LLM response\n"))
+
+;; Test 16: Verification & Completion Lifecycle Hook
+(let* ((task (make-task "task_test" "Test Verification Hook" 'running))
+       (g1 (make-goal "g1" "Verify Tests" "" 'pending))
+       (task1 (task-push-goal task g1))
+       (fake-output "Running tests...\n  [PASS] all ok\nAll tests passed!")
+       (task-done (task-record-goal-completion task1 "Tests passed on disk" '("tools.jazz") "9a8b7c" fake-output)))
+  (assert (null? (task-stack task-done)))
+  (assert (= (length (task-completed-goals task-done)) 1))
+  (let* ((completed (car (task-completed-goals task-done)))
+         (rec (goal-receipt completed)))
+    (assert (equal? (goal-receipt-summary rec) "Tests passed on disk"))
+    (assert (equal? (goal-receipt-commit-hash rec) "9a8b7c"))
+    (assert (equal? (goal-receipt-files-changed rec) '("tools.jazz")))
+    (assert (equal? (goal-receipt-verification rec) "passed")))
+  (display "  [PASS] task goal completion with verified receipt hook\n"))
+
+;; Test 17: Goal Git Commit Message Formatting
+(let ((msg (goal-format-commit-message "g12" "Implement micro-commit hook")))
+  (assert (equal? msg "[g12] Implement micro-commit hook"))
+  (display "  [PASS] goal git commit message formatting\n"))
+
+;; Test 18: Slash Command Parsers
+(assert (parse-abort-command "/abort"))
+(assert (parse-abort-command "  /abort  "))
+(assert (parse-abort-command "/abort reason"))
+(assert (not (parse-abort-command "abort")))
+(assert (not (parse-abort-command "hello")))
+
+(assert (parse-clear-command "/clear"))
+(assert (parse-clear-command "  /clear  "))
+(assert (parse-clear-command "/clear all"))
+(assert (not (parse-clear-command "clear")))
+
+(assert (parse-status-command "/status"))
+(assert (parse-status-command "  /status  "))
+(assert (parse-status-command "/status verbose"))
+(assert (not (parse-status-command "status")))
+(display "  [PASS] slash command parsers (/abort, /clear, /status)\n")
+
+;; Test 19: Full Task Status Formatter
+(let* ((task (make-task "task_full" "Build Jedi Agent Features" 'running))
+       (g1 (make-goal "g1" "Base architecture" "" 'pending))
+       (g2 (make-goal "g2" "Slash commands" "" 'pending))
+       (task1 (task-push-goal task g1))
+       (r1 (make-goal-receipt "Architecture done" "a1b2c3" '("test.jazz") "passed"))
+       (task2 (task-complete-active-goal task1 r1))
+       (task3 (task-push-goal task2 g2)))
+  (let ((status-str (format-task-full-status task3)))
+    (assert (search status-str "Task: Build Jedi Agent Features"))
+    (assert (search status-str "State: running"))
+    (assert (search status-str "Active Goal: [g2] Slash commands (active)"))
+    (assert (search status-str "Completed Goals:"))
+    (assert (search status-str "[a1b2c3] Base architecture: Architecture done"))
+    (display "  [PASS] format-task-full-status\n")))
+
+;; Test 20: Goal Stack Baselines and Savepoints
+(let* ((task (make-task "task_savepoint" "Test Savepoint Baselines" 'running))
+       (g1 (make-goal "g1" "Top level goal" "" 'pending))
+       (g2 (make-goal "g2" "Prerequisite child" "" 'pending))
+       ;; Start with g1 having a baseline SHA
+       (g1-with-base (goal-set-baseline-sha g1 "base_sha_000"))
+       (task1 (task-push-goal task g1-with-base)))
+  (assert (equal? (goal-baseline-sha (task-active-goal task1)) "base_sha_000"))
+  ;; When child g2 is pushed without repo-dir, g1 is paused and g2 is active
+  (let ((task2 (task-push-goal task1 g2)))
+    (assert (= (length (task-stack task2)) 2))
+    (assert (equal? (goal-id (task-active-goal task2)) "g2"))
+    (assert (eq? (goal-state (cadr (task-stack task2))) 'paused))
+    ;; When child g2 completes, g1 is resumed
+    (let* ((r2 (make-goal-receipt "Prereq resolved" #f '() "passed"))
+           (task3 (task-complete-active-goal task2 r2)))
+      (assert (= (length (task-stack task3)) 1))
+      (assert (equal? (goal-id (task-active-goal task3)) "g1"))
+      (assert (eq? (goal-state (task-active-goal task3)) 'active))
+      (display "  [PASS] goal stack baseline and savepoint tracking\n"))))
 
 (display "All jazz.agent tests passed successfully!\n")
 (force-output (current-output-port))

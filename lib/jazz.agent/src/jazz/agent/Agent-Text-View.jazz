@@ -81,6 +81,7 @@
   (slot dictation-range       initialize #f accessors generate)
   (slot dictation-running?    initialize #f accessors generate)
   (slot active-task           initialize #f accessors generate)
+  (slot active-task-record    initialize #f accessors generate)
   (slot attached-image        initialize #f accessors generate)
   (slot task-steps            initialize 0 accessors generate)
   (slot token-count           initialize 0 accessors generate)
@@ -99,6 +100,9 @@
   (method override (install self rest)
     (nextmethod self rest)
     (add-style self 'Gray (get-comment-style (preferences self)))
+    (add-style self 'Goal (get-goal-style (preferences self)))
+    (add-style self 'Waiting (get-waiting-style (preferences self)))
+    (add-style self 'Completed (get-completed-style (preferences self)))
     (set! banner (format "Agent v1.0{%}{%}"))
     (set! banner-prompt "> "))
   
@@ -114,6 +118,24 @@
   
   (method package (agent-trace self text)
     (insert-styled self text 'Gray)
+    (ensure-displayed self)
+    (update-view self))
+  
+  
+  (method package (agent-display-goal self title)
+    (insert-styled self (format "{a}\n" title) 'Goal)
+    (ensure-displayed self)
+    (update-view self))
+
+
+  (method package (agent-display-step self text)
+    (insert-styled self (format "{a}\n" text) 'Gray)
+    (ensure-displayed self)
+    (update-view self))
+
+
+  (method package (agent-display-completed self summary)
+    (insert-styled self (format "{a}\n" summary) 'Completed)
     (ensure-displayed self)
     (update-view self))
   
@@ -163,6 +185,22 @@
           (set-search-roots dirs)))))
 
 
+  (method public (get-primary-repo-dir self)
+    (let ((roots (get-registered-roots agent-context)))
+      (if (pair? roots)
+          (cdr (car roots))
+        #f)))
+
+
+  (method public (check-clean-working-tree self)
+    (let ((repo-dir (get-primary-repo-dir self)))
+      (if (and repo-dir (not (git-clean-working-tree? repo-dir)))
+          (let ((dirty-status (git-status-porcelain repo-dir)))
+            (agent-trace self (format "[Error: Repository has uncommitted changes. Working tree must be clean before starting a task]\n{a}\n\n" dirty-status))
+            #f)
+        #t)))
+
+
   (method public (get-effective-system-prompt self)
     (let ((base (get-agent-system-prompt (or agent-profile 'coder))))
       (if agent-context
@@ -185,8 +223,33 @@
           (let* ((done-info (parse-done-command raw-input))
                  (done? (and done-info #t))
                  (compact-info (and (not done?) (parse-compact-command raw-input)))
-                 (compact? (and compact-info #t)))
-            (cond (done?
+                 (compact? (and compact-info #t))
+                 (abort? (and (not done?) (not compact?) (parse-abort-command raw-input)))
+                 (status? (and (not done?) (not compact?) (not abort?) (parse-status-command raw-input)))
+                 (clear? (and (not done?) (not compact?) (not abort?) (not status?) (parse-clear-command raw-input))))
+            (cond (abort?
+                   (when query-running?
+                     (stop-query self))
+                   (if active-task-record
+                       (begin
+                         (set! active-task-record
+                           (task-set-state active-task-record 'failed))
+                         (agent-trace self (format "[Task aborted: {a}]\n\n" (task-mission active-task-record))))
+                     (agent-trace self "[Task aborted]\n\n"))
+                   (end-task self)
+                   (agent-restore-prompt self))
+                  (clear?
+                   (clear-all self)
+                   (show-banner self)
+                   (set-caret self (text-ending self))
+                   (acquire-focus self))
+                  (status?
+                   (if active-task-record
+                       (let ((card (format-task-full-status active-task-record token-count cached-tokens task-cost)))
+                         (agent-trace self (format "{a}\n\n" card)))
+                     (agent-trace self (format "[No active task stack. Tokens: {a}]\n\n" token-count)))
+                   (agent-restore-prompt self))
+                  (done?
                    (end-task self)
                    (save-conversation-to-disk self)
                    (agent-trace self "[Task completed]\n\n")
@@ -255,19 +318,22 @@
                                  'agent-compact)))
                          (set! query-thread thread)
                          (thread-start! thread)))))
-                  (else
-                   (let* ((cont-info (parse-continue-command raw-input))
-                          (in-task? (> task-steps 0))
-                          (question (cond (cont-info
-                                           (format-continue-prompt cont-info task: active-task))
-                                          (in-task?
-                                           (format-continue-prompt raw-input task: active-task))
-                                          (else
-                                           (set! active-task raw-input)
-                                           raw-input))))
-                     (unless (or cont-info in-task?)
-                       (set! response-id #f))
-                     (run-query self question)))))))))
+                    (else
+                     (let* ((cont-info (parse-continue-command raw-input))
+                            (in-task? (> task-steps 0)))
+                       (if (or cont-info in-task?)
+                           (let ((question (if cont-info
+                                               (format-continue-prompt cont-info task: active-task)
+                                             (format-continue-prompt raw-input task: active-task))))
+                             (run-query self question))
+                         ;; Starting a new task: enforce Option 1 (Clean Working Tree)
+                         (if (check-clean-working-tree self)
+                             (begin
+                               (set! active-task raw-input)
+                               (set! active-task-record (make-task "task" raw-input 'running))
+                               (set! response-id #f)
+                               (run-query self raw-input))
+                           (agent-restore-prompt self)))))))))))
 
 
   (method package (run-query self question)
@@ -277,41 +343,64 @@
               (equal? conversation-title "New Chat"))
       (set! conversation-title (conversation-title-from-prompt question))
       (update-console-title self))
-    (set! query-running? #t)
-    (update-stop-tool self #t)
-    (let ((thread
-            (new-thread
-              (lambda ()
-                (gemini-agent-query
-                  question
-                  image: attached-image
-                  system: (get-effective-system-prompt self)
-                  effort: (or agent-effort 'low)
-                  response-id: response-id
-                  history: conversation-messages
-                  cancelled?: (lambda () (not query-running?))
-                  on-port: (lambda (port) (set! query-port port))
-                  on-id: (lambda (id) (set! response-id id))
-                  on-complete:
-                  (lambda (answer final-resp-id history)
-                    (post-event
-                      (lambda ()
-                        (when query-running?
-                          (set! query-running? #f)
-                          (set! query-thread #f)
-                          (set! query-port #f)
-                          (update-stop-tool self #f)
-                          (set! response-id final-resp-id)
-                          (set! conversation-messages
-                            (append conversation-messages
-                                    (list (list 'user question)
-                                          (list 'agent (trim-trailing-whitespace answer)))))
-                          (save-conversation-to-disk self)
-                          (insert-styled self answer 'Output)
-                          (insert-newline self)
-                          (insert-newline self)
-                          (agent-restore-prompt self)
-                          (play-sound "Pop")))))
+    (let ((effective-prompt
+            (if active-task-record
+                (format "{a}\n\n{a}" (format-task-prompt-header active-task-record) question)
+              question)))
+      (set! query-running? #t)
+      (update-stop-tool self #t)
+      (let ((thread
+              (new-thread
+                (lambda ()
+                  (gemini-agent-query
+                    effective-prompt
+                    image: attached-image
+                    system: (get-effective-system-prompt self)
+                    effort: (or agent-effort 'low)
+                    response-id: response-id
+                    history: conversation-messages
+                    cancelled?: (lambda () (not query-running?))
+                    on-port: (lambda (port) (set! query-port port))
+                    on-id: (lambda (id) (set! response-id id))
+                    on-complete:
+                    (lambda (answer final-resp-id history)
+                      (post-event
+                        (lambda ()
+                          (when query-running?
+                            (set! query-running? #f)
+                            (set! query-thread #f)
+                            (set! query-port #f)
+                            (update-stop-tool self #f)
+                            (set! response-id final-resp-id)
+                            (set! conversation-messages
+                              (append conversation-messages
+                                      (list (list 'user question)
+                                            (list 'agent (trim-trailing-whitespace answer)))))
+                            ;; If an active task is running, check for newly declared goals and completions
+                            (when active-task-record
+                              (let ((repo-dir (get-primary-repo-dir self))
+                                    (new-goals (extract-goals-from-text answer))
+                                    (completed (extract-completed-goals-from-text answer)))
+                                (when (pair? new-goals)
+                                  (for-each
+                                    (lambda (g)
+                                      (set! active-task-record (task-push-goal active-task-record g repo-dir: repo-dir))
+                                      (agent-display-goal self (goal-title g)))
+                                    new-goals))
+                                (when (pair? completed)
+                                  (for-each
+                                    (lambda (comp-summary)
+                                      (let ((active (task-active-goal active-task-record)))
+                                        (let ((rec-summary (if active (format "{a}: {a}" (goal-title active) comp-summary) comp-summary)))
+                                          (set! active-task-record (task-record-goal-completion active-task-record comp-summary repo-dir: repo-dir))
+                                          (agent-display-completed self rec-summary))))
+                                    completed))))
+                            (save-conversation-to-disk self)
+                            (insert-styled self answer 'Output)
+                            (insert-newline self)
+                            (insert-newline self)
+                            (agent-restore-prompt self)
+                            (play-sound "Pop")))))
                   on-status:
                   (lambda (status)
                     @w
@@ -332,19 +421,19 @@
                         (lambda ()
                           (when query-running?
                             (set! task-steps (+ task-steps 1))
-                            (agent-trace self (format "Action: {a}\n" desc)))))))
-                      on-tokens:
-                      (lambda (tokens (prompt-toks #f) (cached-toks #f) (output-toks #f) (cost #f))
-                        (post-event
-                          (lambda ()
-                            (when query-running?
-                              (set! token-count tokens)
-                              (when cached-toks (set! cached-tokens cached-toks))
-                              (when cost (set! task-cost cost))
-                              (update-task-status self)))))))
-              'agent-query)))
-      (set! query-thread thread)
-      (thread-start! thread)))
+                            (agent-display-step self desc))))))
+                    on-tokens:
+                    (lambda (tokens (prompt-toks #f) (cached-toks #f) (output-toks #f) (cost #f))
+                      (post-event
+                        (lambda ()
+                          (when query-running?
+                            (set! token-count tokens)
+                            (when cached-toks (set! cached-tokens cached-toks))
+                            (when cost (set! task-cost cost))
+                            (update-task-status self)))))))
+                'agent-query)))
+        (set! query-thread thread)
+        (thread-start! thread))))
   
   
   (method public (attach-image self file)

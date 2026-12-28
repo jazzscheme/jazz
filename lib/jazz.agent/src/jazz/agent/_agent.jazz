@@ -368,11 +368,11 @@
                   (and cached (> cached 0) tokens (> tokens 0)
                        (round (* (/ cached tokens) 100)))))
            (cond ((and cost-str cached-pct (> cached-pct 0))
-                  (format "Task ({a} tok - {a}% cached - {a})" tok-str cached-pct cost-str))
+                  (format "Task ({a} tokens - {a}% cached - {a})" tok-str cached-pct cost-str))
                  (cost-str
-                  (format "Task ({a} tok - {a})" tok-str cost-str))
+                  (format "Task ({a} tokens - {a})" tok-str cost-str))
                   (else
-                   (format "Task ({a} tok)" tok-str)))))))
+                   (format "Task ({a} tokens)" tok-str)))))))
 
 
 (definition public (save-conversation id title response-id messages (file #f) (context #f) (task-steps #f) (token-count #f))
@@ -426,6 +426,560 @@
               (let* ((f (car scan))
                      (chat (load-conversation f)))
                 (loop (cdr scan) (cons (list f (cadr chat) (car chat)) acc))))))))))
+
+
+;;;==============
+;;;  Execution Architecture Models & States
+;;;==============
+
+
+(definition public task-states
+  '(idle running paused blocked completed aborted failed))
+
+
+(definition public goal-states
+  '(pending active paused completed abandoned failed))
+
+
+(definition public (valid-task-state? s)
+  (boolean (memq s task-states)))
+
+
+(definition public (valid-goal-state? s)
+  (boolean (memq s goal-states)))
+
+
+(definition public (valid-task-transition? from to)
+  (case from
+    ((idle)
+     (boolean (memq to '(running aborted failed))))
+    ((running)
+     (boolean (memq to '(paused blocked completed aborted failed))))
+    ((paused)
+     (boolean (memq to '(running aborted failed))))
+    ((blocked)
+     (boolean (memq to '(running aborted failed))))
+    ((completed aborted failed)
+     #f)
+    (else
+     #f)))
+
+
+(definition public (valid-goal-transition? from to)
+  (case from
+    ((pending)
+     (boolean (memq to '(active abandoned failed))))
+    ((active)
+     (boolean (memq to '(paused completed abandoned failed))))
+    ((paused)
+     (boolean (memq to '(active abandoned))))
+    ((completed abandoned)
+     #f)
+    (else
+     #f)))
+
+
+;;;
+;;;  Goal Receipt & Goal Data Structures
+;;;
+
+
+(definition public (make-goal-receipt summary (commit-hash #f) (files-changed '()) (verification "passed"))
+  `((summary ,@summary)
+    (commit-hash ,@commit-hash)
+    (files-changed ,@files-changed)
+    (verification ,@verification)))
+
+
+(definition public (goal-receipt-summary receipt)
+  (cdr (assq 'summary receipt)))
+
+
+(definition public (goal-receipt-commit-hash receipt)
+  (cdr (assq 'commit-hash receipt)))
+
+
+(definition public (goal-receipt-files-changed receipt)
+  (cdr (assq 'files-changed receipt)))
+
+
+(definition public (goal-receipt-verification receipt)
+  (cdr (assq 'verification receipt)))
+
+
+(definition public (make-goal id title (description "") (state 'pending) (prerequisites '()) (receipt #f) (baseline-sha #f) (savepoint-sha #f))
+  (unless (valid-goal-state? state)
+    (error "Invalid goal state: {a}" state))
+  `((id ,@id)
+    (title ,@title)
+    (description ,@description)
+    (state ,@state)
+    (prerequisites ,@prerequisites)
+    (receipt ,@receipt)
+    (baseline-sha ,@baseline-sha)
+    (savepoint-sha ,@savepoint-sha)))
+
+
+(definition public (goal-id goal)
+  (cdr (assq 'id goal)))
+
+
+(definition public (goal-title goal)
+  (cdr (assq 'title goal)))
+
+
+(definition public (goal-description goal)
+  (cdr (assq 'description goal)))
+
+
+(definition public (goal-state goal)
+  (cdr (assq 'state goal)))
+
+
+(definition public (goal-prerequisites goal)
+  (cdr (assq 'prerequisites goal)))
+
+
+(definition public (goal-receipt goal)
+  (cdr (assq 'receipt goal)))
+
+
+(definition public (goal-baseline-sha goal)
+  (cdr (assq 'baseline-sha goal)))
+
+
+(definition public (goal-savepoint-sha goal)
+  (cdr (assq 'savepoint-sha goal)))
+
+
+(definition public (goal-set-state goal new-state)
+  (let ((current (goal-state goal)))
+    (unless (valid-goal-transition? current new-state)
+      (error "Illegal goal transition from {a} to {a}" current new-state))
+    (map (lambda (pair)
+           (if (eq? (car pair) 'state)
+               (cons 'state new-state)
+             pair))
+         goal)))
+
+
+(definition public (goal-set-receipt goal receipt)
+  (map (lambda (pair)
+         (if (eq? (car pair) 'receipt)
+             (cons 'receipt receipt)
+           pair))
+       goal))
+
+
+(definition public (goal-set-baseline-sha goal sha)
+  (map (lambda (pair)
+         (if (eq? (car pair) 'baseline-sha)
+             (cons 'baseline-sha sha)
+           pair))
+       goal))
+
+
+(definition public (goal-set-savepoint-sha goal sha)
+  (map (lambda (pair)
+         (if (eq? (car pair) 'savepoint-sha)
+             (cons 'savepoint-sha sha)
+           pair))
+       goal))
+
+
+;;;
+;;;  Task & Goal Stack Data Structure
+;;;
+
+
+(definition public (make-task id mission (state 'idle) (stack '()) (completed-goals '()))
+  (unless (valid-task-state? state)
+    (error "Invalid task state: {a}" state))
+  `((id ,@id)
+    (mission ,@mission)
+    (state ,@state)
+    (stack ,@stack)
+    (completed-goals ,@completed-goals)))
+
+
+(definition public (task-id task)
+  (cdr (assq 'id task)))
+
+
+(definition public (task-mission task)
+  (cdr (assq 'mission task)))
+
+
+(definition public (task-state task)
+  (cdr (assq 'state task)))
+
+
+(definition public (task-stack task)
+  (cdr (assq 'stack task)))
+
+
+(definition public (task-completed-goals task)
+  (cdr (assq 'completed-goals task)))
+
+
+(definition public (task-active-goal task)
+  (let ((stack (task-stack task)))
+    (if (pair? stack)
+        (car stack)
+      #f)))
+
+
+(definition public (task-set-state task new-state)
+  (let ((current (task-state task)))
+    (unless (valid-task-transition? current new-state)
+      (error "Illegal task transition from {a} to {a}" current new-state))
+    (map (lambda (pair)
+           (if (eq? (car pair) 'state)
+               (cons 'state new-state)
+             pair))
+         task)))
+
+
+(definition public (git-current-head dir)
+  (let ((rev-parse-out (gemini-git '("rev-parse" "HEAD") dir)))
+    (if (and (string? rev-parse-out) (not (search rev-parse-out "fatal:")))
+        (trim-whitespace rev-parse-out)
+      #f)))
+
+
+(definition public (git-status-porcelain dir)
+  (let ((status-out (gemini-git '("status" "--porcelain") dir)))
+    (if (string? status-out)
+        (if (equal? status-out "(empty output)")
+            ""
+          (trim-whitespace status-out))
+      "")))
+
+
+(definition public (git-clean-working-tree? dir)
+  (empty-string? (git-status-porcelain dir)))
+
+
+(definition public (git-savepoint-commit dir msg)
+  (gemini-git '("add" "-A") dir)
+  (gemini-git (list "commit" "--allow-empty" "-m" msg) dir)
+  (git-current-head dir))
+
+
+(definition public (git-soft-reset dir commit-sha)
+  (gemini-git (list "reset" "--soft" commit-sha) dir))
+
+
+(definition public (task-push-goal task goal (repo-dir: repo-dir #f))
+  (let* ((current-stack (task-stack task))
+         (dir (and repo-dir (if (string? repo-dir) repo-dir (parse repo-dir)))))
+    (if (pair? current-stack)
+        ;; Pausing the active parent goal: create savepoint and set baseline for child
+        (let* ((parent (car current-stack))
+               (savepoint-msg (format "[savepoint: paused {a}]" (goal-id parent)))
+               (savepoint-sha (and dir (git-savepoint-commit dir savepoint-msg)))
+               (paused-parent (let ((p (if (eq? (goal-state parent) 'active)
+                                           (goal-set-state parent 'paused)
+                                         parent)))
+                                (if savepoint-sha
+                                    (goal-set-savepoint-sha p savepoint-sha)
+                                  p)))
+               (child (let ((c (if (eq? (goal-state goal) 'pending)
+                                   (goal-set-state goal 'active)
+                                 goal)))
+                        (if savepoint-sha
+                            (goal-set-baseline-sha c savepoint-sha)
+                          c)))
+               (updated-stack (cons child (cons paused-parent (cdr current-stack)))))
+          (map (lambda (pair)
+                 (if (eq? (car pair) 'stack)
+                     (cons 'stack updated-stack)
+                   pair))
+               task))
+      ;; Top-level goal being pushed onto an empty stack
+      (let* ((head-sha (and dir (git-current-head dir)))
+             (child (let ((c (if (eq? (goal-state goal) 'pending)
+                                 (goal-set-state goal 'active)
+                               goal)))
+                      (if head-sha
+                          (goal-set-baseline-sha c head-sha)
+                        c)))
+             (updated-stack (list child)))
+        (map (lambda (pair)
+               (if (eq? (car pair) 'stack)
+                   (cons 'stack updated-stack)
+                 pair))
+             task)))))
+
+
+(definition public (task-complete-active-goal task receipt (repo-dir: repo-dir #f))
+  (let ((stack (task-stack task))
+        (dir (and repo-dir (if (string? repo-dir) repo-dir (parse repo-dir)))))
+    (if (null? stack)
+        (error "Cannot complete goal: stack is empty")
+      (let* ((top (car stack))
+             (completed-top (goal-set-receipt (goal-set-state top 'completed) receipt))
+             (rest-stack (cdr stack))
+             (child-baseline (goal-baseline-sha top)))
+        ;; If completing a child subgoal (depth > 1), soft-reset back to the baseline
+        ;; so that all intermediate savepoints dissolve into uncommitted working tree changes
+        (when (and dir (pair? rest-stack) child-baseline)
+          (git-soft-reset dir child-baseline))
+        ;; Resume the newly exposed top goal if it was paused
+        (let* ((resumed-stack
+                 (if (pair? rest-stack)
+                     (let ((new-top (car rest-stack)))
+                       (cons (if (eq? (goal-state new-top) 'paused)
+                                 (goal-set-state new-top 'active)
+                               new-top)
+                             (cdr rest-stack)))
+                   '()))
+               (new-completed (append (task-completed-goals task) (list completed-top))))
+          (map (lambda (pair)
+                 (cond ((eq? (car pair) 'stack)
+                        (cons 'stack resumed-stack))
+                       ((eq? (car pair) 'completed-goals)
+                        (cons 'completed-goals new-completed))
+                       (else pair)))
+               task))))))
+
+
+;;;
+;;;  Goal Prompt & Context Pruning Protocol
+;;;
+
+
+(definition public (format-goal-receipt-summary goal)
+  (let* ((rec (goal-receipt goal))
+         (title (goal-title goal))
+         (summary (and rec (goal-receipt-summary rec)))
+         (hash (and rec (goal-receipt-commit-hash rec))))
+    (if summary
+        (if hash
+            (format "[{a}] {a}: {a}" hash title summary)
+          (format "{a}: {a}" title summary))
+      (format "{a}" title))))
+
+
+(definition public (format-task-prompt-header task)
+  (let* ((mission (task-mission task))
+         (completed (task-completed-goals task))
+         (active (task-active-goal task))
+         (lines '()))
+    (set! lines (cons (format "Task: \"{a}\"" mission) lines))
+    (when (pair? completed)
+      (set! lines (cons "Completed Goals:" lines))
+      (for-each
+        (lambda (g)
+          (set! lines (cons (format "  {a}" (format-goal-receipt-summary g)) lines)))
+        completed))
+    (if active
+        (set! lines (cons (format "Active Goal: {a}" (goal-title active)) lines))
+      (set! lines (cons "Active Goal: [None - All Goals Completed]" lines)))
+    (join (reverse lines) "\n")))
+
+
+;;;
+;;;  Goal Stack LLM Response Extraction
+;;;
+
+
+(definition (strip-goal-markers text)
+  (let ((trimmed (trim-whitespace text)))
+    (cond ((starts-with? trimmed "[GOAL] ")
+           (trim-whitespace (subseq trimmed 7 (string-length trimmed))))
+          ((starts-with? trimmed "[GOAL]")
+           (trim-whitespace (subseq trimmed 6 (string-length trimmed))))
+          ((starts-with? trimmed "[COMPLETED-GOAL] ")
+           (trim-whitespace (subseq trimmed 17 (string-length trimmed))))
+          ((starts-with? trimmed "[COMPLETED-GOAL]")
+           (trim-whitespace (subseq trimmed 16 (string-length trimmed))))
+          ((starts-with? trimmed "[DONE-GOAL] ")
+           (trim-whitespace (subseq trimmed 12 (string-length trimmed))))
+          ((starts-with? trimmed "[DONE-GOAL]")
+           (trim-whitespace (subseq trimmed 11 (string-length trimmed))))
+          ((starts-with? trimmed "Goal:")
+           (trim-whitespace (subseq trimmed 5 (string-length trimmed))))
+          ((starts-with? trimmed "Goal ")
+           (trim-whitespace (subseq trimmed 5 (string-length trimmed))))
+          (else trimmed))))
+
+
+(definition public (extract-goals-from-text text (start-id: start-id 1))
+  (if (not (string? text))
+      '()
+    (let ((lines (split-lines text))
+          (goals '())
+          (id-counter start-id))
+      (for-each
+        (lambda (line)
+          (let ((trimmed (trim-whitespace line)))
+            (when (or (starts-with? trimmed "[GOAL]")
+                      (starts-with? trimmed "Goal:")
+                      (starts-with? trimmed "Goal 1:")
+                      (starts-with? trimmed "Goal 2:")
+                      (starts-with? trimmed "Goal 3:")
+                      (starts-with? trimmed "Goal 4:")
+                      (starts-with? trimmed "Goal 5:")
+                      (starts-with? trimmed "Goal 6:")
+                      (starts-with? trimmed "Goal 7:")
+                      (starts-with? trimmed "Goal 8:")
+                      (starts-with? trimmed "Goal 9:"))
+              (let ((title (strip-goal-markers trimmed)))
+                (unless (empty-string? title)
+                  (let ((gid (format "goal_{a}" id-counter)))
+                    (set! id-counter (+ id-counter 1))
+                    (set! goals (cons (make-goal gid title) goals))))))))
+        lines)
+      (reverse goals))))
+
+
+;;;
+;;;  Goal Verification & Completion Lifecycle
+;;;
+
+
+(definition public (make-verified-goal-receipt summary (files '()) (commit-hash #f) (verification-output #f))
+  (make-goal-receipt summary
+                     commit-hash
+                     files
+                     (if (and verification-output (search verification-output "[PASS]"))
+                         "passed"
+                       "verified")))
+
+
+(definition public (goal-format-commit-message goal-id summary)
+  (format "[{a}] {a}" goal-id summary))
+
+
+(definition public (goal-git-micro-commit repo-dir goal-id summary (files '()))
+  (let* ((msg (goal-format-commit-message goal-id summary))
+         (dir (if (string? repo-dir) repo-dir (parse repo-dir))))
+    ;; 1. Stage files if specified, or stage tracked changes with -u
+    (if (and (list? files) (not (null? files)))
+        (let ((add-args (cons "add" files)))
+          (gemini-git add-args dir))
+      (gemini-git '("add" "-u") dir))
+    ;; 2. Commit with [<goal-id>] <summary>
+    (gemini-git (list "commit" "-m" msg) dir)
+    ;; 3. Retrieve and return the commit SHA (head)
+    (let ((rev-parse-out (gemini-git '("rev-parse" "--short" "HEAD") dir)))
+      (if (and (string? rev-parse-out) (not (search rev-parse-out "fatal:")))
+          (trim-whitespace rev-parse-out)
+        #f))))
+
+
+(definition public (extract-completed-goals-from-text text)
+  (if (not (string? text))
+      '()
+    (let ((lines (split-lines text))
+          (completed '()))
+      (for-each
+        (lambda (line)
+          (let ((trimmed (trim-whitespace line)))
+            (when (or (starts-with? trimmed "[COMPLETED-GOAL]")
+                      (starts-with? trimmed "✔")
+                      (starts-with? trimmed "[DONE-GOAL]")
+                      (starts-with? trimmed "Goal:")
+                      (starts-with? trimmed "Goal 1:")
+                      (starts-with? trimmed "Goal 2:")
+                      (starts-with? trimmed "Goal 3:")
+                      (starts-with? trimmed "Goal 4:")
+                      (starts-with? trimmed "Goal 5:")
+                      (starts-with? trimmed "Goal 6:")
+                      (starts-with? trimmed "Goal 7:")
+                      (starts-with? trimmed "Goal 8:")
+                      (starts-with? trimmed "Goal 9:"))
+              (let ((summary (strip-goal-markers trimmed)))
+                (unless (empty-string? summary)
+                  (set! completed (cons summary completed)))))))
+        lines)
+      (reverse completed))))
+
+
+(definition public (task-record-goal-completion task summary (files '()) (commit-hash #f) (verification-output #f) (repo-dir: repo-dir #f))
+  (let* ((active (task-active-goal task))
+         (stack (task-stack task))
+         (is-top-level? (and (pair? stack) (null? (cdr stack))))
+         ;; For top-level goals, commit a permanent micro-commit on HEAD.
+         ;; For nested subgoals (depth > 1), we do NOT commit a permanent milestone commit on HEAD here
+         ;; because its baseline/savepoint will soft-reset into the parent's workbench.
+         (hash (or commit-hash
+                   (and repo-dir
+                        active
+                        is-top-level?
+                        (goal-git-micro-commit repo-dir (goal-id active) summary files))))
+         (receipt (make-verified-goal-receipt summary files hash verification-output)))
+    (if (null? stack)
+        (let ((completed-goal (make-goal (format "goal_{a}" (+ (length (task-completed-goals task)) 1))
+                                         summary
+                                         ""
+                                         'completed
+                                         '()
+                                         receipt)))
+          (map (lambda (pair)
+                 (if (eq? (car pair) 'completed-goals)
+                     (cons 'completed-goals (append (task-completed-goals task) (list completed-goal)))
+                   pair))
+               task))
+      (task-complete-active-goal task receipt repo-dir: repo-dir))))
+
+
+;;;
+;;;; Slash Commands Parsing & Formatting
+;;;
+
+
+(definition public (parse-abort-command input)
+  (let ((trimmed (trim-whitespace input)))
+    (or (equal? trimmed "/abort")
+        (starts-with? trimmed "/abort ")
+        (starts-with? trimmed "/abort\t"))))
+
+
+(definition public (parse-status-command input)
+  (let ((trimmed (trim-whitespace input)))
+    (or (equal? trimmed "/status")
+        (starts-with? trimmed "/status ")
+        (starts-with? trimmed "/status\t"))))
+
+
+(definition public (parse-clear-command input)
+  (let ((trimmed (trim-whitespace input)))
+    (or (equal? trimmed "/clear")
+        (starts-with? trimmed "/clear ")
+        (starts-with? trimmed "/clear\t"))))
+
+
+(definition public (format-task-full-status task (tokens 0) (cached 0) (cost #f))
+  (let ((lines '()))
+    (set! lines (cons "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" lines))
+    (set! lines (cons (format "📋 Task: {a}" (task-mission task)) lines))
+    (set! lines (cons (format "   State: {a}" (task-state task)) lines))
+    (let ((cost-str (and cost (format-task-cost cost))))
+      (if cost-str
+          (set! lines (cons (format "   Usage: {a} tokens (cached: {a}) - {a}" tokens cached cost-str) lines))
+        (set! lines (cons (format "   Usage: {a} tokens" tokens) lines))))
+    (let ((completed (task-completed-goals task)))
+      (when (pair? completed)
+        (set! lines (cons "Completed Goals:" lines))
+        (for-each
+          (lambda (g)
+            (set! lines (cons (format "  {a}" (format-goal-receipt-summary g)) lines)))
+          completed)))
+    (let ((active (task-active-goal task)))
+      (if active
+          (set! lines (cons (format "Active Goal: [{a}] {a} ({a})" (goal-id active) (goal-title active) (goal-state active)) lines))
+        (set! lines (cons "Active Goal: [None - All Goals Completed]" lines))))
+    (let ((pending (let ((s (task-stack task))) (if (pair? s) (cdr s) '()))))
+      (when (pair? pending)
+        (set! lines (cons "Pending Goal Stack:" lines))
+        (for-each
+          (lambda (g)
+            (set! lines (cons (format "  ⏳ [{a}] {a} ({a})" (goal-id g) (goal-title g) (goal-state g)) lines)))
+          pending)))
+    (set! lines (cons "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" lines))
+    (join (reverse lines) "\n")))
 
 
 )

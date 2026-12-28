@@ -326,15 +326,15 @@
   (receive (resolved-contexts resolved-references aggregated-roots system-references)
            (resolve-all-contexts initial-names)
     (let ((parts '()))
-      (if (pair? system-references)
-          (for-each
-            (lambda (sname)
-              (let ((content (get-reference-content sname)))
-                (when content
-                  (set! parts (cons content parts)))))
-            system-references)
-        (when base-prompt
-          (set! parts (cons base-prompt parts))))
+      (when base-prompt
+        (set! parts (cons base-prompt parts)))
+      (when (pair? system-references)
+        (for-each
+          (lambda (sname)
+            (let ((content (get-reference-content sname)))
+              (when content
+                (set! parts (cons content parts)))))
+          system-references))
       (when (pair? resolved-references)
         (for-each
           (lambda (pair)
@@ -387,12 +387,38 @@
       (apply string-append lines))))
 
 
+(definition public (engine-protocol-prompt)
+  (string-append
+    "=== JEDI EXECUTION ENGINE: DYNAMIC GOAL STACK & BABY STEPS ===\n"
+    "1. Execution Hierarchy:\n"
+    "   - Task: Macro mission requested by the user. Spans multiple goals.\n"
+    "   - Goal: Named, concrete, actionable milestone. Identified by semantic kebab-case symbols (e.g. `parse-status-command`).\n"
+    "   - Step: Ephemeral tool call cycle (`Thought` -> `Action` -> `Observation`).\n\n"
+    "2. Dynamic Goal Stack:\n"
+    "   - Execution always focuses strictly on the active goal at the top of the stack.\n"
+    "   - Subgoals: If an active goal discovers a prerequisite requirement, push a new child goal. The parent goal pauses.\n"
+    "   - Resumption: When the child goal verifies and completes, it pops and the parent goal resumes.\n\n"
+    "3. Goal Protocol Annotations:\n"
+    "   You must structure goal transitions using these exact markers:\n"
+    "   - Decomposing/Adding: `[GOAL] <goal-id>: <summary>`\n"
+    "   - Activating: `[ACTIVE-GOAL] <goal-id>`\n"
+    "   - Completing: `[COMPLETED-GOAL] <goal-id>`\n\n"
+    "4. Baby-Step Engineering Cadence:\n"
+    "   - Inspect First: Read files and search catalog symbols before editing.\n"
+    "   - Surgical Edits: Apply minimal targeted replacements using `replace`.\n"
+    "   - Verify: Always run tests or compile (`run_test`, `gsc`) before marking `[COMPLETED-GOAL]`.\n"
+    "   - Ground Truth on Disk: Intermediate steps are ephemeral. Commit milestone changes; working state belongs in code.\n"
+    "================================================================"))
+
+
 (definition public (coding-agent-system-prompt)
-  (let ((base (or (read-base-reference-prompt) ""))
+  (let ((engine (engine-protocol-prompt))
+        (base (or (read-base-reference-prompt) ""))
         (roots (format-search-roots-protocol)))
-    (if (equal? base "")
-        roots
-      (string-append base "\n\n" roots))))
+    (let ((core (if (equal? base "")
+                    engine
+                  (string-append engine "\n\n" base))))
+      (string-append core "\n\n" roots))))
 
 
 (definition *agent-profiles*

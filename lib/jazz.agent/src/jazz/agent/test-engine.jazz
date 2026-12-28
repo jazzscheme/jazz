@@ -1,0 +1,162 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;  Agent Engine Simulation Test
+;;;
+;;;  This test walks through the complete execution engine lifecycle:
+;;;  Task initialization -> Goal Stack -> Dynamic Subgoal Spawning ->
+;;;  Step Execution -> Goal Completion & Receipts -> Resume Parent ->
+;;;  Status Inspection -> Abort Steerability.
+;;;
+
+(module jazz.agent.test-engine jazz
+
+(import (jazz.agent)
+        (jazz.ai)
+        (jazz.io))
+
+(initialize-aliases)
+
+(display "\n=======================================================\n")
+(display "         JAZZ.AGENT EXECUTION ENGINE TEST SUITE        \n")
+(display "=======================================================\n\n")
+(force-output (current-output-port))
+
+;;;----------------------------------------------------------------------------
+;;; Phase 1: User submits a complex task
+;;;----------------------------------------------------------------------------
+(display "Phase 1: Task Initialization\n")
+(define task-mission "Refactor compiler pass and verify against test suite")
+(define task (make-task "task_001" task-mission 'running))
+
+(display (format "  Created Task [{a}] in state: {a}\n" (task-id task) (task-state task)))
+(assert (eq? (task-state task) 'running))
+(assert (null? (task-stack task)))
+(assert (not (task-active-goal task)))
+
+;; Prompt header when task is fresh
+(let ((header (format-task-prompt-header task)))
+  (display "  Dynamic prompt header:\n")
+  (display (format "    {a}\n" header))
+  (assert (starts-with? header "Task: \"Refactor compiler pass")))
+
+;;;----------------------------------------------------------------------------
+;;; Phase 2: LLM decomposes task into initial goals
+;;;----------------------------------------------------------------------------
+(display "\nPhase 2: LLM Goal Decomposition\n")
+(define simulated-llm-response
+  "I will break this down into goals:
+[GOAL] 1: Run baseline test suite
+[GOAL] 2: Apply compiler pass refactor
+[GOAL] 3: Run full verification suite")
+
+(define parsed-goals (extract-goals-from-text simulated-llm-response))
+(display (format "  Extracted {a} goals from LLM response:\n" (length parsed-goals)))
+(for-each (lambda (g)
+            (display (format "    [{a}] {a}\n" (goal-id g) (goal-title g))))
+          parsed-goals)
+(assert (= (length parsed-goals) 3))
+
+;; Push goals onto task stack (reverse order so Goal 1 is on top / active)
+(for-each (lambda (g) (set! task (task-push-goal task g))) (reverse parsed-goals))
+
+(let ((active (task-active-goal task)))
+  (display (format "  Active goal is now: [{a}] {a} (state: {a})\n"
+                   (goal-id active) (goal-title active) (goal-state active)))
+  (assert (equal? (goal-id active) "goal_1"))
+  (assert (eq? (goal-state active) 'active)))
+
+;;;----------------------------------------------------------------------------
+;;; Phase 3: Dynamic Subgoal Spawning (Prerequisite Discovered)
+;;;----------------------------------------------------------------------------
+(display "\nPhase 3: Dynamic Subgoal Spawning (Prerequisite Discovered)\n")
+(display "  Running Goal 1, but baseline test fails due to missing test fixture!\n")
+(display "  Spawning child subgoal Goal 1.1 on top of stack...\n")
+
+(define child-goal (make-goal "goal_1_1" "Generate missing test fixture" "" 'pending '("goal_1")))
+(set! task (task-push-goal task child-goal))
+
+;; Verify Goal 1 paused and Goal 1.1 became active
+(let ((active (task-active-goal task))
+      (stack (task-stack task)))
+  (display (format "  Active goal: [{a}] {a} (state: {a})\n"
+                   (goal-id active) (goal-title active) (goal-state active)))
+  (display (format "  Parent goal state: {a}\n"
+                   (goal-state (cadr stack))))
+  (assert (equal? (goal-id active) "goal_1_1"))
+  (assert (eq? (goal-state active) 'active))
+  (assert (eq? (goal-state (cadr stack)) 'paused)))
+
+;;;----------------------------------------------------------------------------
+;;; Phase 4: Step Execution & Micro-Commit on Subgoal
+;;;----------------------------------------------------------------------------
+(display "\nPhase 4: Step Execution & Subgoal Completion\n")
+(display "  Executing steps under Goal 1.1:\n")
+(let ((step-write (list->table '(("action" . "write") ("path" . "test/fixture.scm"))))
+      (step-test  (list->table '(("action" . "run_test") ("target" . "fixture")))))
+  (display (format "    > {a}\n" (format-action-description step-write)))
+  (display (format "    > {a}\n" (format-action-description step-test))))
+
+;; Complete child goal 1.1 with verified receipt
+(set! task (task-record-goal-completion task "Generated fixture.scm, tests compile" '("test/fixture.scm") "c0ffee1"))
+(let ((completed (task-completed-goals task))
+      (resumed (task-active-goal task)))
+  (assert (= (length completed) 1))
+  (let* ((goal-done (car completed))
+         (r (goal-receipt goal-done)))
+    (display (format "  Receipt recorded: [{a}] {a} (commit: {a})\n"
+                     (goal-id goal-done)
+                     (goal-receipt-summary r)
+                     (goal-receipt-commit-hash r)))
+    (assert (equal? (goal-id goal-done) "goal_1_1"))
+    (assert (equal? (goal-receipt-commit-hash r) "c0ffee1")))
+  ;; Parent Goal 1 resumed!
+  (display (format "  Parent goal automatically resumed: [{a}] {a} (state: {a})\n"
+                   (goal-id resumed) (goal-title resumed) (goal-state resumed)))
+  (assert (equal? (goal-id resumed) "goal_1"))
+  (assert (eq? (goal-state resumed) 'active)))
+
+;; Complete Goal 1
+(display "\nPhase 5: Completing Goal 1\n")
+(let ((step-baseline (list->table '(("action" . "run_test") ("target" . "baseline")))))
+  (display (format "    > {a}\n" (format-action-description step-baseline))))
+(set! task (task-record-goal-completion task "Baseline tests passing (100% green)" '("baseline.scm") "a1b2c3d"))
+
+(let ((resumed-next (task-active-goal task)))
+  (display (format "  Goal 1 completed! Next goal on stack activated: [{a}] {a}\n"
+                   (goal-id resumed-next) (goal-title resumed-next)))
+  (assert (equal? (goal-id resumed-next) "goal_2"))
+  (assert (eq? (goal-state resumed-next) 'active))
+  (assert (= (length (task-completed-goals task)) 2)))
+
+;;;----------------------------------------------------------------------------
+;;; Phase 6: Live Status Inspection (/status)
+;;;----------------------------------------------------------------------------
+(display "\nPhase 6: Live Status Report (/status)\n")
+(let ((status-text (format-task-full-status task 12450 0 0.038)))
+  (display status-text)
+  (display "\n")
+  (assert (search status-text "[goal_2] 2: Apply compiler pass refactor"))
+  (assert (search status-text "Generate missing test fixture: Generated fixture.scm"))
+  (assert (search status-text "1: Run baseline test suite: Baseline tests passing"))
+  (assert (search status-text "[goal_3] 3: Run full verification suite")))
+
+;;;----------------------------------------------------------------------------
+;;; Phase 7: Interactive Steerability (/abort)
+;;;----------------------------------------------------------------------------
+(display "Phase 7: Interactive Steerability (/abort)\n")
+(define abort-input "/abort \"Approach superseded by alternate architecture\"")
+(assert (parse-abort-command abort-input))
+(display (format "  User issued: {a}\n" abort-input))
+(display "  Intercepted /abort: terminating running task\n")
+;; Abort task
+(set! task (task-set-state task 'failed))
+(display (format "  Task state transitioned to: {a}\n" (task-state task)))
+(assert (eq? (task-state task) 'failed))
+
+(display "\n=======================================================\n")
+(display "     ALL ENGINE SIMULATION PHASES PASSED CLEANLY!     \n")
+(display "=======================================================\n\n")
+
+)

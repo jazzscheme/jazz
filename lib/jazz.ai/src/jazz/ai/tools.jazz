@@ -886,7 +886,7 @@
           (lambda (debugger)
             (let ((processes (with-exception-catcher
                                (lambda (exc) '())
-                               (lambda () (get-processes debugger validate-liveness?: #t)))))
+                               (lambda () (collect-if remote-proxy? (get-processes debugger validate-liveness?: #t))))))
               (for-each
                 (lambda (process)
                   (let* ((title (or (with-exception-catcher (lambda (e) #f) (lambda () (process-title debugger process)))
@@ -975,8 +975,9 @@
                 (for-each
                   (lambda (process)
                     (let ((title (or (with-exception-catcher (lambda (e) #f) (lambda () (process-title debugger process))) "")))
-                      (when (or (equal? title process-pattern)
-                                (string-search (downcase process-pattern) (downcase title)))
+                      (when (and (remote-proxy? process)
+                                 (or (equal? title process-pattern)
+                                     (string-search (downcase process-pattern) (downcase title))))
                         (let ((threads (with-exception-catcher (lambda (e) '()) (lambda () (process-threads debugger process)))))
                           (for-each
                             (lambda (thread/stops)
@@ -1068,8 +1069,9 @@
                 (for-each
                   (lambda (process)
                     (let ((title (or (with-exception-catcher (lambda (e) #f) (lambda () (process-title debugger process))) "")))
-                      (when (or (equal? title process-pattern)
-                                (string-search (downcase process-pattern) (downcase title)))
+                      (when (and (remote-proxy? process)
+                                 (or (equal? title process-pattern)
+                                     (string-search (downcase process-pattern) (downcase title))))
                         (continuation-return return (values debugger process title)))))
                   processes)))
             (get-debuggers))

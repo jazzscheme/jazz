@@ -352,6 +352,28 @@
       (let ((thread
               (new-thread
                 (lambda ()
+                  (define (process-text-for-goals text)
+                    (when active-task-record
+                      (let ((repo-dir (get-primary-repo-dir self))
+                            (new-goals (extract-goals-from-text text))
+                            (completed (extract-completed-goals-from-text text)))
+                        (when (pair? new-goals)
+                          (for-each
+                            (lambda (g)
+                              ;; Avoid pushing duplicate goal if already top of stack
+                              (let ((current-active (task-active-goal active-task-record)))
+                                (unless (and current-active (equal? (goal-title current-active) (goal-title g)))
+                                  (set! active-task-record (task-push-goal active-task-record g repo-dir: repo-dir))
+                                  (agent-display-goal self (goal-title g)))))
+                            new-goals))
+                        (when (pair? completed)
+                          (for-each
+                            (lambda (comp-summary)
+                              (let ((active (task-active-goal active-task-record)))
+                                (let ((rec-summary (if active (format "{a}: {a}" (goal-title active) comp-summary) comp-summary)))
+                                  (set! active-task-record (task-record-goal-completion active-task-record comp-summary repo-dir: repo-dir))
+                                  (agent-display-completed self rec-summary))))
+                            completed)))))
                   (gemini-agent-query
                     effective-prompt
                     image: attached-image
@@ -377,24 +399,7 @@
                                       (list (list 'user question)
                                             (list 'agent (trim-trailing-whitespace answer)))))
                             ;; If an active task is running, check for newly declared goals and completions
-                            (when active-task-record
-                              (let ((repo-dir (get-primary-repo-dir self))
-                                    (new-goals (extract-goals-from-text answer))
-                                    (completed (extract-completed-goals-from-text answer)))
-                                (when (pair? new-goals)
-                                  (for-each
-                                    (lambda (g)
-                                      (set! active-task-record (task-push-goal active-task-record g repo-dir: repo-dir))
-                                      (agent-display-goal self (goal-title g)))
-                                    new-goals))
-                                (when (pair? completed)
-                                  (for-each
-                                    (lambda (comp-summary)
-                                      (let ((active (task-active-goal active-task-record)))
-                                        (let ((rec-summary (if active (format "{a}: {a}" (goal-title active) comp-summary) comp-summary)))
-                                          (set! active-task-record (task-record-goal-completion active-task-record comp-summary repo-dir: repo-dir))
-                                          (agent-display-completed self rec-summary))))
-                                    completed))))
+                            (process-text-for-goals answer)
                             (save-conversation-to-disk self)
                             (insert-styled self answer 'Output)
                             (insert-newline self)
@@ -414,6 +419,12 @@
                       (lambda ()
                         (when query-running?
                           (agent-trace self (format "Thinking: {a}\n" thought))))))
+                  on-text:
+                  (lambda (text)
+                    (post-event
+                      (lambda ()
+                        (when query-running?
+                          (process-text-for-goals text)))))
                   on-action:
                   (lambda (action-table)
                     (let ((desc (format-action-description action-table agent-context)))

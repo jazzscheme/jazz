@@ -841,6 +841,50 @@
                    (loop (+ count 1) (cons line lines))))))))))
 
 
+(definition public (gemini-jazz args (dir: dir #f) (max-lines: max-lines 300) (timeout: timeout 60))
+  (let* ((jazz-bin (get-jazz-binary))
+         (target-dir (or (and dir (gemini-resolve-dir (format "{a}" dir)))
+                         (parse (default-workspace-root))))
+         (raw-arg-list (cond ((list? args)
+                              args)
+                             ((string? args)
+                              (split-command-arguments args))
+                             (else
+                              (error "jazz 'args' must be a string or list of arguments")))))
+    (if (null? raw-arg-list)
+        (error "jazz requires 'args' (e.g. \"-compile <module>\")")
+      (let* ((has-runtime-opts? (find-if (lambda (a) (and (string? a) (string-starts-with? a "-:"))) raw-arg-list))
+             (arg-list (if has-runtime-opts?
+                           raw-arg-list
+                         (cons "-:d-aq" raw-arg-list)))
+             (port (open-process
+                     (list path: jazz-bin
+                           arguments: arg-list
+                           directory: target-dir
+                           stderr-redirection: #t
+                           show-console: #f))))
+        (close-output-port port)
+        (input-port-timeout-set! port timeout (lambda () 'timeout))
+        (let loop ((count 0)
+                   (lines '()))
+          (let ((line (read-line port)))
+            (cond ((eq? line 'timeout)
+                   (close-port port)
+                   (string-append (join (reverse lines) "\n")
+                                  (format "\n*** ERROR: jazz timed out after {a} seconds" timeout)))
+                  ((eof-object? line)
+                   (close-port port)
+                   (if (null? lines)
+                       "(empty output)"
+                     (join (reverse lines) "\n")))
+                  ((>= count max-lines)
+                   (close-port port)
+                   (string-append (join (reverse lines) "\n")
+                                  (format "\n... (truncated at {a} lines)" max-lines)))
+                  (else
+                   (loop (+ count 1) (cons line lines))))))))))
+
+
 ;;;
 ;;;; Search
 ;;;

@@ -488,6 +488,31 @@
               (else
                (backward self)
                (iterate))))))
+  
+  
+  (method public (forward-section self)
+    (let (iterate)
+      (let ((c (char-forward self 0)))
+        (if (not c)
+            #f
+          (if (whitespace? c)
+              (if (forward self)
+                  (iterate)
+                #f)
+            (case c
+              ((#\semi-colon)
+               (cond ((and (eqv? (char-forward self 1) #\;)
+                           (eqv? (char-forward self 2) #\;)
+                           (eqv? (char-forward self 3) #\;)
+                           (eqv? (char-forward self 4) #\space))
+                      (set-start self (new Cell (get-line end) (+ (get-col end) 5)))
+                      (paragraph-end self)
+                      #t)
+                     (else
+                      (forward-comments self)
+                      (iterate))))
+              (else
+               #f)))))))
 
   
   (method public (enter-list self)
@@ -1018,7 +1043,10 @@
   
   
   (method public virtual (walk-declaration self context <Lisp-Entry+> declaration keyword expression doc)
-    (cond ((enter-list self)
+    (cond ((forward-section self)
+           (walk-section self context declaration)
+           #t)
+          ((enter-list self)
            (cond ((enter-list self)
                   (walk-expressions self context expression)
                   (exit-list self)
@@ -1037,6 +1065,10 @@
            #t)
           (else
            #f)))
+  
+  
+  (method (walk-section self context <Lisp-Entry+> declaration)
+    (declaration context 'section '() #f '() #f start end (get-marked self) #f))
   
   
   (method protected virtual (walk-named-declaration self context <Lisp-Entry+> symbol form declaration keyword expression doc)

@@ -2710,6 +2710,27 @@
                             #t))))))
 
 
+(define (jazz:eval-script str)
+  (parameterize ((jazz:walk-for 'interpret)
+                 (jazz:generate-symbol-for "&")
+                 (jazz:generate-symbol-context (gensym))
+                 (jazz:requested-unit-name #f)
+                 (jazz:requested-unit-resource #f)
+                 (jazz:requested-pathname #f))
+    (jazz:with-extension-reader "jazz"
+      (lambda ()
+        (let* ((forms (call-with-input-string str read-all))
+               (form (if (and (pair? forms)
+                              (null? (cdr forms))
+                              (pair? (car forms))
+                              (eq? (caar forms) 'script))
+                         (car forms)
+                         `(script jazz ,@forms)))
+               (result (eval form)))
+          (if (not (eq? result #!void))
+              (pp result)))))))
+
+
 (define (jazz:unload-unit unit-name)
   (if (mutex-lock! jazz:Load-Mutex)
       (begin

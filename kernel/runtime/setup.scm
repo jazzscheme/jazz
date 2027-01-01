@@ -741,7 +741,8 @@ end-of-code
                    (show-version))
                   (ev
                    (setup-runtime)
-                   (eval (call-with-input-string ev read)))
+                   (jazz:setup-script)
+                   (jazz:eval-script ev))
                   (load
                    (setup-runtime)
                    (jazz:load-unit (%%string->symbol load)))

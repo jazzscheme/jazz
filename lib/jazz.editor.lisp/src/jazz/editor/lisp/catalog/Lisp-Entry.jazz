@@ -52,20 +52,28 @@
 (class Lisp-Entry extends Indexed-Entry
   
   
-  (slot kind       getter explicit)
-  (slot modifiers  getter generate)
-  (slot parameters getter generate)
-  (slot signature  getter generate)
-  (slot type       getter generate)
+  (slot kind         getter explicit)
+  (slot modifiers    getter generate)
+  (slot parameters   getter generate)
+  (slot signature    getter generate)
+  (slot type         getter generate)
+  (slot open-line    accessors generate)
+  (slot open-column  accessors generate)
+  (slot close-line   accessors generate)
+  (slot close-column accessors generate)
   
   
-  (method override (initialize self name kind modifiers parameters signature type line column end-line end-column definitions references)
+  (method override (initialize self name kind modifiers parameters signature type line column end-line end-column open-line open-column close-line close-column definitions references)
     (nextmethod self name line column end-line end-column definitions references)
     (set! self.kind kind)
     (set! self.modifiers modifiers)
     (set! self.parameters parameters)
     (set! self.signature signature)
-    (set! self.type type))
+    (set! self.type type)
+    (set! self.open-line open-line)
+    (set! self.open-column open-column)
+    (set! self.close-line close-line)
+    (set! self.close-column close-column))
   
   
   (method override (get-kind self)
@@ -83,10 +91,10 @@
   
   
   (method override (print-catalog self level output)
-    (format output "{%}{_ :v}~{{s} {s} {s} {s} {s} {s} {s} {s} {s} {s} {s} {s}"
+    (format output "{%}{_ :v}~{{s} {s} {s} {s} {s} {s} {s} {s} {s} {s} {s} {s} {s} {s} {s} {s}"
             (* level 2)
             (category-name (class-of self))
-            name kind modifiers parameters signature type line column end-line end-column
+            name kind modifiers parameters signature type line column end-line end-column open-line open-column close-line close-column
             references)
     (print-definitions self level output)
     (format output "}"))
@@ -165,13 +173,14 @@
   
   
   (method override (update-indexes self definitions-index references-index)
-    (update-index self definitions-index name)
-    (for-each (lambda (key)
-                (update-index self references-index key))
-              references)
-    (for-each (lambda (definition)
-                (update-indexes definition definitions-index references-index))
-              definitions)))
+    (unless (eq? kind 'section)
+      (update-index self definitions-index name)
+      (for-each (lambda (key)
+                  (update-index self references-index key))
+                references)
+      (for-each (lambda (definition)
+                  (update-indexes definition definitions-index references-index))
+                definitions))))
 
 
 ;;;

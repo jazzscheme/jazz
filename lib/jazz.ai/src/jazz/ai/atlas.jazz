@@ -40,6 +40,7 @@
 
 (import (jazz.ai.settings)
         (jazz.catalog)
+        (jazz.editor.lisp)
         (jazz.io)
         (jazz.project))
 
@@ -161,8 +162,34 @@
   (format-entry (get-definition (get-cataloguer) module-name)))
 
 
-(definition public (atlas-read-definition module-name name (kind #f))
-  ;; placeholder to implement
-  "")
+(definition public (atlas-read module-name name)
+  (define (slice-lines lines open-line open-col close-line close-col)
+    (let ((vec (list->vector lines)))
+      (if (= open-line close-line)
+          (substring (vector-ref vec open-line) open-col close-col)
+        (let ((queue (new-queue)))
+          (enqueue queue (substring (vector-ref vec open-line) open-col (string-length (vector-ref vec open-line))))
+          (let (loop (i (+ open-line 1)))
+            (when (< i close-line)
+              (enqueue queue (vector-ref vec i))
+              (loop (+ i 1))))
+          (enqueue queue (substring (vector-ref vec close-line) 0 close-col))
+          (join (queue-list queue) "\n")))))
+  (let ((mod (get-definition (get-cataloguer) module-name))
+        (name-str (if (symbol? name) (symbol->string name) name)))
+    (let (find (e mod))
+      (if (and (equal? (get-name e) name-str)
+               (neq? (get-kind e) 'section))
+          (let ((file (get-file e))
+                (open-line (get-open-line e))
+                (open-col (get-open-column e))
+                (close-line (get-close-line e))
+                (close-col (get-close-column e)))
+            (slice-lines (load-lines file) open-line open-col close-line close-col))
+        (let (loop (children (get-definitions e)))
+          (if (null? children)
+              #f
+            (or (find (car children))
+                (loop (cdr children)))))))))
 
 )

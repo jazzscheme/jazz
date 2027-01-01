@@ -5441,16 +5441,31 @@
 (jazz:define-method (jazz:emit-expression (jazz:Quasiquote expression) declaration walker resume environment)
   (define (emit form)
     (if (%%pair? form)
-        (if (or (%%eq? (%%car form) 'unquote)
-                (%%eq? (%%car form) 'unquote-splicing))
-            (%%list (%%car form) (jazz:sourcified-form (jazz:emit-expression (%%cadr form) declaration walker resume environment)))
-          (%%cons (emit (%%car form)) (emit (%%cdr form))))
+        (cond ((or (%%eq? (%%car form) 'unquote)
+                   (%%eq? (%%car form) 'unquote-splicing))
+               (%%list (%%car form) (jazz:sourcified-form (jazz:emit-expression (%%cadr form) declaration walker resume environment))))
+              ((and (%%pair? (%%cdr form))
+                    (%%eq? (%%car (%%cdr form)) 'unquote))
+               (%%list 'unquote-splicing
+                       (%%list 'list
+                               (%%list 'cons
+                                       (%%list 'quasiquote (emit (%%car form)))
+                                       (jazz:sourcified-form (jazz:emit-expression (%%cadr (%%cdr form)) declaration walker resume environment))))))
+              (else
+               (%%cons (emit (%%car form)) (emit (%%cdr form)))))
       form))
   
-  (jazz:new-code
-    (%%list 'quasiquote (emit (jazz:get-quasiquote-form expression)))
-    jazz:List
-    #f))
+  (let ((form (jazz:get-quasiquote-form expression)))
+    (jazz:new-code
+      (if (and (%%pair? form)
+               (%%pair? (%%cdr form))
+               (%%eq? (%%car (%%cdr form)) 'unquote))
+          (%%list 'cons
+                  (%%list 'quasiquote (emit (%%car form)))
+                  (jazz:sourcified-form (jazz:emit-expression (%%cadr (%%cdr form)) declaration walker resume environment)))
+        (%%list 'quasiquote (emit form)))
+      jazz:List
+      #f)))
 
 
 (define (jazz:walk-quasiquote walker resume declaration environment form-src)

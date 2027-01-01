@@ -819,7 +819,6 @@
                           directory: target-dir
                           stderr-redirection: #t
                           show-console: #f))))
-        (close-output-port port)
         (input-port-timeout-set! port timeout (lambda () 'timeout))
         (let loop ((count 0)
                    (lines '()))
@@ -829,10 +828,17 @@
                    (string-append (join (reverse lines) "\n")
                                   (format "\n*** ERROR: gsc timed out after {a} seconds" timeout)))
                   ((eof-object? line)
-                   (close-port port)
-                   (if (null? lines)
-                       "(empty output)"
-                     (join (reverse lines) "\n")))
+                   (let ((status (process-status port))
+                         (output (join (reverse lines) "\n")))
+                     (close-port port)
+                     (cond ((and (null? lines) (not (= status 0)))
+                            (format "(empty output; exit status {a}, bin={a}, dir={a})" status gsc-bin target-dir))
+                           ((null? lines)
+                            (format "(empty output; exit status 0, bin={a}, dir={a})" gsc-bin target-dir))
+                           ((not (= status 0))
+                            (string-append output (format "\n*** exit status: {a}" status)))
+                           (else
+                            output))))
                   ((>= count max-lines)
                    (close-port port)
                    (string-append (join (reverse lines) "\n")
@@ -863,7 +869,6 @@
                            directory: target-dir
                            stderr-redirection: #t
                            show-console: #f))))
-        (close-output-port port)
         (input-port-timeout-set! port timeout (lambda () 'timeout))
         (let loop ((count 0)
                    (lines '()))
@@ -873,10 +878,17 @@
                    (string-append (join (reverse lines) "\n")
                                   (format "\n*** ERROR: jazz timed out after {a} seconds" timeout)))
                   ((eof-object? line)
-                   (close-port port)
-                   (if (null? lines)
-                       "(empty output)"
-                     (join (reverse lines) "\n")))
+                   (let ((status (process-status port))
+                         (output (join (reverse lines) "\n")))
+                     (close-port port)
+                     (cond ((and (null? lines) (not (= status 0)))
+                            (format "(empty output; exit status {a}, bin={a}, dir={a})" status jazz-bin target-dir))
+                           ((null? lines)
+                            (format "(empty output; exit status 0, bin={a}, dir={a})" jazz-bin target-dir))
+                           ((not (= status 0))
+                            (string-append output (format "\n*** exit status: {a}" status)))
+                           (else
+                            output))))
                   ((>= count max-lines)
                    (close-port port)
                    (string-append (join (reverse lines) "\n")

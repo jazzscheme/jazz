@@ -9464,6 +9464,23 @@
               (thunk))))))))
 
 
+(definition public (with-restartable-action action-thunk restarts)
+  (let loop ()
+    (let ((chosen (let wrap ((scan restarts))
+                    (if (null? scan)
+                        (cons 'ok (action-thunk))
+                      (bind (name message handler) (car scan)
+                        (with-restart-catcher name message
+                          (lambda ()
+                            (wrap (cdr scan)))
+                          (cons 'restart handler)))))))
+      (case (car chosen)
+        ((ok) (cdr chosen))
+        ((restart)
+         (let ((handler (cdr chosen)))
+           (handler loop)))))))
+
+
 (definition public (find-restart name)
   (find-if (lambda (restart)
              (eq? (get-name restart) name))

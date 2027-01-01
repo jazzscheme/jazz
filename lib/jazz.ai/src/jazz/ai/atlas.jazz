@@ -1,0 +1,168 @@
+;;;==============
+;;;  JazzScheme
+;;;==============
+;;;
+;;;; AI Atlas
+;;;
+;;;  The contents of this file are subject to the Mozilla Public License Version
+;;;  1.1 (the "License"); you may not use this file except in compliance with
+;;;  the License. You may obtain a copy of the License at
+;;;  http://www.mozilla.org/MPL/
+;;;
+;;;  Software distributed under the License is distributed on an "AS IS" basis,
+;;;  WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
+;;;  for the specific language governing rights and limitations under the
+;;;  License.
+;;;
+;;;  The Original Code is JazzScheme.
+;;;
+;;;  The Initial Developer of the Original Code is Guillaume Cartier.
+;;;  Portions created by the Initial Developer are Copyright (C) 1996-2018
+;;;  the Initial Developer. All Rights Reserved.
+;;;
+;;;  Contributor(s):
+;;;
+;;;  Alternatively, the contents of this file may be used under the terms of
+;;;  the GNU General Public License Version 2 or later (the "GPL"), in which
+;;;  case the provisions of the GPL are applicable instead of those above. If
+;;;  you wish to allow use of your version of this file only under the terms of
+;;;  the GPL, and not to allow others to use your version of this file under the
+;;;  terms of the MPL, indicate your decision by deleting the provisions above
+;;;  and replace them with the notice and other provisions required by the GPL.
+;;;  If you do not delete the provisions above, a recipient may use your version
+;;;  of this file under the terms of any one of the MPL or the GPL.
+;;;
+;;;  See www.jazzscheme.org for details.
+
+
+(module jazz.ai.atlas jazz
+
+
+(import (jazz.ai.settings)
+        (jazz.catalog)
+        (jazz.io)
+        (jazz.project))
+
+
+;;;
+;;;; Atlas Navigation
+;;;
+
+
+(definition public (atlas-packages atlas)
+  (let ((wb (get-workbench)))
+    (let ((root (and wb (find-project wb atlas))))
+      (if (not root)
+          '()
+        (let ((queue (new-queue)))
+          (let (iter (project root) (path (symbol->string (get-name root))))
+            (when (is? project Project)
+              (let ((desc (get-description-file project)))
+                (cond ((not desc)
+                       (for-each (lambda (child)
+                                   (when (is? child Project)
+                                     (iter child (string-append path ":" (symbol->string (get-name child))))))
+                                 (get-children project)))
+                      ((equal? (get-extension desc) "package")
+                       (enqueue queue (string->symbol path)))
+                      ((equal? (get-extension desc) "repository")
+                       (for-each (lambda (child)
+                                   (when (is? child Project)
+                                     (iter child (string-append path ":" (symbol->string (get-name child))))))
+                                 (get-children project)))))))
+          (sort nu<? (queue-list queue)))))))
+
+
+(definition public (atlas-modules package)
+  (let ((wb (get-workbench)))
+    (let ((pkg (and wb (find-project wb package))))
+      (if (not pkg)
+          '()
+        (let ((queue (new-queue)))
+          (let (iter (node pkg))
+            (cond ((or (is? node Project)
+                       (is? node Project-Group))
+                   (for-each iter (get-children node)))
+                  ((is? node Project-File)
+                   (let ((file (get-source node)))
+                     (when (and file (equal? (get-extension file) "jazz"))
+                       (let ((src-dir (new-directory (get-parent (get-description-file pkg)) '("src"))))
+                         (let ((rel (subpath src-dir file)))
+                           (when rel
+                             (let ((base (string-append (filename-spine (last rel))))
+                                   (dirs (butlast rel)))
+                               (let ((parts (if (starts-with? base "_")
+                                                dirs
+                                              (append dirs (list base)))))
+                                 (enqueue queue (string->symbol (join parts ".")))))))))))))
+          (sort nu<? (queue-list queue)))))))
+
+
+(definition public (atlas-sections module-name)
+  (let ((entry (get-definition (get-cataloguer) module-name)))
+    (let ((queue (new-queue)))
+      (let (iter (e entry))
+        (when (eq? (get-kind e) 'section)
+          (enqueue queue (get-name e)))
+        (for-each iter (get-definitions e)))
+      (queue-list queue))))
+
+
+(definition public (atlas-signatures module-name)
+  (define (param-list params)
+    (cond ((null? params) '())
+          ((and (pair? params) (equal? (car params) ".") (pair? (cdr params)) (string? (cadr params)))
+           (string->symbol (cadr params)))
+          ((and (pair? params) (string? (car params)))
+           (let ((rest (param-list (cdr params))))
+             (and rest (cons (string->symbol (car params)) rest))))
+          (else #f)))
+  (define (format-entry e)
+    (let ((kind (get-kind e))
+          (children (format-children (get-definitions e))))
+      (cond ((memq? kind '(section form))
+             #f)
+            ((eq? kind 'import)
+             (let ((invoices (cdr (assq 'invoices (get-parameters e)))))
+               (cons 'import (map (lambda (inv) (list (string->symbol (car inv)))) invoices))))
+            ((eq? kind 'class)
+             (let ((name (string->symbol (get-name e)))
+                   (mods (get-modifiers e))
+                   (params (get-parameters e)))
+               (let ((extends (assq 'extends params))
+                     (implements (assq 'implements params)))
+                 `(class ,@mods
+                         ,name
+                         ,@(if extends `(extends ,(string->symbol (cdr extends))) '())
+                         ,@(if implements `(implements ,(map string->symbol (cdr implements))) '())
+                         ,@children))))
+            ((eq? kind 'module)
+             (let ((name (string->symbol (get-name e)))
+                   (mods (get-modifiers e)))
+               `(module ,@mods ,name ,@children)))
+            (else
+             (let ((name (string->symbol (get-name e)))
+                   (mods (get-modifiers e))
+                   (params (param-list (get-parameters e))))
+               (let ((head (if (and params (not (null? params)))
+                               `(,kind ,@mods (,name ,@params))
+                             `(,kind ,@mods ,name))))
+                 (if (null? children)
+                     head
+                   `(,@head ,@children))))))))
+  (define (format-children entries)
+    (let ((queue (new-queue)))
+      (for-each (lambda (child)
+                  (let ((formatted (format-entry child)))
+                    (when formatted
+                      (enqueue queue formatted))))
+                entries)
+      (queue-list queue)))
+  (format-entry (get-definition (get-cataloguer) module-name)))
+
+
+(definition public (atlas-read-definition module-name name (kind #f))
+  ;; placeholder to implement
+  "")
+
+)

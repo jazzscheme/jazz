@@ -353,41 +353,40 @@
              rest)))))
 
 
-(definition (format-task-cost-value cost)
-  (let* ((rounded (/ (round (* cost 10000.0)) 10000.0))
-         (s (number->string rounded)))
-    (string-append "$" (if (starts-with? s ".") (string-append "0" s) s))))
-
-
 (definition public (format-task-cost cost)
   (cond ((or (not cost) (not (number? cost)) (<= cost 0))
          #f)
-        ((< cost 0.0001)
-         "<$0.0001")
         ((< cost 0.01)
-         (format-task-cost-value cost))
+         "<$0.01")
         (else
-         (format "${r precision: 3}" cost))))
+         (let* ((scaled (inexact->exact (round (* cost 100.0))))
+                (whole (quotient scaled 100))
+                (frac (remainder scaled 100))
+                (frac-str (number->string frac))
+                (pad (make-string (max 0 (- 2 (string-length frac-str))) #\0)))
+           (string-append "$" (number->string whole) "." pad frac-str)))))
 
 
 (definition public (format-task-status tokens (cached: cached #f) (cost: cost #f))
   (cond ((or (not tokens) (not (number? tokens)) (<= tokens 0))
          "")
         (else
-         (let* ((tok-str
-                  (if (< tokens 1000)
-                      (format "{a}" tokens)
-                    (format "{a}k" (round (/ tokens 1000)))))
+         (let* ((format-tok
+                  (lambda (n)
+                    (if (< n 1000)
+                        (format "{a}" n)
+                      (format "{a}k" (round (/ n 1000))))))
+                (tok-str (format-tok tokens))
                 (cost-str (and cost (format-task-cost cost)))
-                (cached-pct
-                  (and cached (> cached 0) tokens (> tokens 0)
-                       (round (* (/ cached tokens) 100)))))
-           (cond ((and cost-str cached-pct (> cached-pct 0))
-                  (format "Task ({a} tok - {a}% cached - {a})" tok-str cached-pct cost-str))
+                (cached-str
+                  (and cached (number? cached) (> cached 0)
+                       (format-tok cached))))
+           (cond ((and cost-str cached-str)
+                  (format "Task ({a} tokens, {a} cached, {a})" tok-str cached-str cost-str))
                  (cost-str
-                  (format "Task ({a} tok - {a})" tok-str cost-str))
-                  (else
-                   (format "Task ({a} tok)" tok-str)))))))
+                  (format "Task ({a} tokens, {a})" tok-str cost-str))
+                 (else
+                  (format "Task ({a} tokens)" tok-str)))))))
 
 
 (definition public (save-conversation id title response-id messages (file #f) (context #f) (task-steps #f) (token-count #f))

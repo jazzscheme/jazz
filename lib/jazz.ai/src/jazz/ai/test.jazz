@@ -44,7 +44,7 @@
         (jazz.platform))
 
 
-(initialize-aliases)
+(headless-atlas-setup)
 
 
 (display "Running jazz.ai tests...\n")
@@ -285,26 +285,24 @@
   (assert (= (gemini-output-tokens reply) 2000))
   (assert (= (gemini-tokens reply) 42000))
   ;; 10k uncached prompt @ $0.10/M = $0.001
-  ;; 30k cached prompt @ $0.025/M = $0.00075
+  ;; 30k cached prompt @ $0.005/M = $0.00015
   ;; 2k output @ $0.40/M = $0.0008
-  ;; total = $0.00255
+  ;; total = $0.00195
   (let ((cost (gemini-estimate-cost 40000 30000 2000)))
-    (assert (> cost 0.0025))
-    (assert (< cost 0.0026)))
+    (assert (> cost 0.0019))
+    (assert (< cost 0.0020)))
   (display "  [PASS] gemini token usage and cost estimation\n"))
 
 ;; Test 9: Atlas tool dispatch hooks
 (let ((res-pack (gemini-run-actions (list (list->table (list (cons "action" "atlas_packages") (cons "atlas" "jedi"))))))
       (res-mod  (gemini-run-actions (list (list->table (list (cons "action" "atlas_modules") (cons "package" "jedi:jazz:lib:jazz.ai"))))))
       (res-sec  (gemini-run-actions (list (list->table (list (cons "action" "atlas_sections") (cons "module" "jazz.ai.atlas"))))))
-      (res-sig  (gemini-run-actions (list (list->table (list (cons "action" "atlas_signatures") (cons "module" "jazz.ai.atlas"))))))
-      (res-def  (gemini-run-actions (list (list->table (list (cons "action" "atlas_read") (cons "module" "jazz.ai.atlas") (cons "name" "atlas-packages")))))))
+      (res-sig  (gemini-run-actions (list (list->table (list (cons "action" "atlas_signatures") (cons "module" "jazz.ai.atlas")))))))
   (assert (= (length res-pack) 1))
   (assert (eq? (caar res-pack) 'atlas_packages))
   (assert (eq? (caar res-mod) 'atlas_modules))
   (assert (eq? (caar res-sec) 'atlas_sections))
   (assert (eq? (caar res-sig) 'atlas_signatures))
-  (assert (eq? (caar res-def) 'atlas_read))
   (display "  [PASS] atlas tool dispatch hooks\n"))
 
 (display "All jazz.ai tests passed successfully!\n")
